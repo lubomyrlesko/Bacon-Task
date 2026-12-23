@@ -29,7 +29,17 @@ xvfb-run -a -s '-screen 0 1280x800x24 -noreset' cargo test --locked x11_integrat
 cargo build --locked --release
 ```
 
-The first Windows CI run with the shared lockfile completed the standard tests and release build. The local offline Windows check used a copy with only cached Windows dependencies (28 passed, two interactive checks skipped). The first Linux Xvfb run passed 21 normal tests and the low-level XTEST, XI2 and conflicting grab check. The next test lost the display connection. CI now runs with `-noreset` and tests the control service separately. The service test then reached F8 capture, F10 pause, F12 stop and held-button cleanup but detected a race restoring the window. Restoration now waits for an X11 round trip. See the [workflow history](https://github.com/lubomyrlesko/Bacon-Task/actions/workflows/linux.yml) for results by revision.
+### Test build 39fda51, 23 December 2026
+
+[Linux run 7](https://github.com/lubomyrlesko/Bacon-Task/actions/runs/51341100698) passed formatting, Clippy with warnings denied, 21 standard tests, both isolated Xvfb tests and the release build on Ubuntu 24.04 x86_64.
+
+- Xvfb verified cursor positioning, capture of injected A, shortcut grab conflict, F8 start request and stop, filtering of F8, button hold, hiding the test window, F10 pause and F12 interrupt of a two-hour delay. It checked the button was up and the window visible after stop. The input source was an independent XTEST client. No physical input or game was involved.
+- The initial Xvfb reset and asynchronous window restore failures were fixed with `-noreset` and a checked map request. Both regression checks passed.
+- The release executable started and exited under Xvfb with Openbox and software GL. The window manager reported `_NET_WM_STATE_ABOVE` and `_NET_WM_WINDOW_OPACITY` set to 3650722200 (85%). Visual opacity, focus behavior and stacking in Zorin remain unverified.
+- CI validated the desktop entry, constructed the DEB and AppImage, extracted both and compared their executables to the release binary. Installation and execution of the packaged apps on Zorin remain untested.
+- [Windows run 10](https://github.com/lubomyrlesko/Bacon-Task/actions/runs/51341100611) passed formatting, Clippy, 28 tests, the release build and packaging with the full shared manifest and lockfile. Local Windows validation used a copy with only cached Windows dependencies. The two interactive tests were skipped.
+
+The [executable ZIP](https://github.com/lubomyrlesko/Bacon-Task/actions/runs/51341100698/artifacts/17667060039) and [package ZIP](https://github.com/lubomyrlesko/Bacon-Task/actions/runs/51341100698/artifacts/17666696735) have a 14-day retention period. These are development builds of 0.1.1. No GitHub Release was published.
 
 After uploading the executable, CI checks the release window under Openbox for ABOVE and opacity properties, then builds the optional `bacon-task-linux-packages` artifact. The DEB includes Zenity as a dependency and installs a menu entry. The AppImage includes the desktop entry and icon. Use `chmod +x BaconTask-x86_64.AppImage`, then `./BaconTask-x86_64.AppImage` or `./BaconTask-x86_64.AppImage --appimage-extract-and-run` without FUSE. It still uses host graphics libraries and Zenity. The package checks compare extracted executables with the release binary.
 
