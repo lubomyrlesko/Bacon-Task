@@ -64,4 +64,3 @@ See the [format and architecture](docs/architecture.md), [Windows verification c
 ## License status
 
 A project license has not been selected. No open-source license is granted by this repository yet. Third-party dependencies retain their own licenses.
-

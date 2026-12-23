@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" role="img" aria-label="Bacon Task">
+  <rect x="0" y="0" width="64" height="64" rx="15" fill="#16181B"/>
+  <g stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M12 22 L24 15 L37 19 L51 11" stroke="#FD8066"/>
+    <path d="M12 37 L24 30 L37 34 L51 26" stroke="#FDD4A4"/>
+    <path d="M12 52 L24 45 L37 49 L51 41" stroke="#FD8066"/>
+  </g>
+</svg>

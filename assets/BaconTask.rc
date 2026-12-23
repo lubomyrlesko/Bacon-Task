@@ -1,0 +1,24 @@
+101 ICON "BaconTask.ico"
+1 24 "BaconTask.manifest"
+1 VERSIONINFO
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Bacon Task\0"
+      VALUE "FileVersion", "0.1.1\0"
+      VALUE "ProductName", "Bacon Task\0"
+      VALUE "ProductVersion", "0.1.1\0"
+      VALUE "OriginalFilename", "BaconTask.exe\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
