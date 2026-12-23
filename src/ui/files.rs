@@ -21,13 +21,13 @@ pub enum Job {
     Save(Document),
     Open(Option<PathBuf>, Target),
     Settings(Config),
-    Capture(usize, Option<usize>),
+    Capture(usize, Option<usize>, bool),
     Quit,
 }
 pub enum Reply {
     Opened(PathBuf, Document, Target),
     Saved(PathBuf),
-    Captured(usize, Option<usize>, crate::vision::Pattern),
+    Captured(usize, Option<usize>, crate::vision::Pattern, Option<String>),
     Cancelled,
     Failure(String),
     SettingsError(String),
@@ -87,9 +87,16 @@ fn file_job(window: Window, job: Job) -> Result<Reply, String> {
                 return Ok(Reply::Opened(path, doc, target));
             }
         }
-        Job::Capture(block, watcher) => {
+        Job::Capture(block, watcher, text) => {
             thread::sleep(std::time::Duration::from_secs(4));
-            return Ok(Reply::Captured(block, watcher, crate::vision::capture()?));
+            let (pattern, preview) = if text {
+                let pattern = crate::vision::capture_text()?;
+                let recognized = crate::vision::read_text(pattern.rect)?;
+                (pattern, Some(recognized))
+            } else {
+                (crate::vision::capture()?, None)
+            };
+            return Ok(Reply::Captured(block, watcher, pattern, preview));
         }
         Job::Save(doc) => {
             if let Some(path) = native::file_dialog(window, true)? {

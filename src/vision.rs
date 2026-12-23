@@ -8,15 +8,27 @@ const HEIGHT: i32 = 64;
 const STRIDE: usize = 4;
 const SAMPLES: usize = (WIDTH as usize / STRIDE) * (HEIGHT as usize / STRIDE);
 const CHANNELS: usize = SAMPLES * 3;
+pub const TEXT_WIDTH: i32 = 640;
+pub const TEXT_HEIGHT: i32 = 160;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pattern {
     pub rect: Screen,
     pub rgb: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 impl Pattern {
     pub fn valid(&self) -> bool {
+        if let Some(text) = &self.text {
+            return self.rect.valid()
+                && self.rect.width == TEXT_WIDTH
+                && self.rect.height == TEXT_HEIGHT
+                && self.rgb.is_empty()
+                && text.len() <= 128
+                && !crate::ocr::words(text).is_empty();
+        }
         self.rect.valid()
             && self.rect.width == WIDTH
             && self.rect.height == HEIGHT
@@ -37,7 +49,7 @@ impl Pattern {
     }
 
     pub fn matches(&self, rgb: &[u8]) -> bool {
-        if !self.valid() || rgb.len() != CHANNELS {
+        if self.text.is_some() || !self.valid() || rgb.len() != CHANNELS {
             return false;
         }
         let mut errors = 0;
@@ -70,11 +82,36 @@ pub fn capture() -> Result<Pattern, String> {
     let p = Pattern {
         rect,
         rgb: sample(rect)?,
+        text: None,
     };
     if !p.valid() {
         return Err("Choose a distinctive, non-uniform image.".into());
     }
     Ok(p)
+}
+
+/// Select a fixed text-reading region centered around the cursor, fitting
+/// inside the monitor. No image is stored in the sequence for a text rule.
+pub fn capture_text() -> Result<Pattern, String> {
+    let (x, y) = pointer()?;
+    let (_, monitors) = crate::native::layout();
+    let m = monitors
+        .into_iter()
+        .find(|m| m.contains(x, y) && m.width >= TEXT_WIDTH && m.height >= TEXT_HEIGHT)
+        .ok_or("Choose a monitor large enough for the OCR region.")?;
+    let rect = Screen {
+        x: x.saturating_sub(TEXT_WIDTH / 2)
+            .clamp(m.x, m.x + m.width - TEXT_WIDTH),
+        y: y.saturating_sub(TEXT_HEIGHT / 2)
+            .clamp(m.y, m.y + m.height - TEXT_HEIGHT),
+        width: TEXT_WIDTH,
+        height: TEXT_HEIGHT,
+    };
+    Ok(Pattern {
+        rect,
+        rgb: vec![],
+        text: Some(String::new()),
+    })
 }
 
 #[cfg(windows)]
@@ -92,7 +129,7 @@ fn pointer() -> Result<(i32, i32), String> {
 pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
-    if !inside_desktop(rect) {
+    if rect.width != WIDTH || rect.height != HEIGHT || !inside_desktop(rect) {
         return Err("The captured screen region is no longer available.".into());
     }
     // SAFETY: GetDC borrows the desktop DC until ReleaseDC. The coordinates
@@ -140,7 +177,7 @@ fn pointer() -> Result<(i32, i32), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
+fn capture_rgb(rect: Screen) -> Result<Vec<u8>, String> {
     use x11rb::{
         connection::Connection,
         protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder},
@@ -175,40 +212,131 @@ pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
             root.root,
             i16::try_from(rect.x).map_err(|_| "Capture x outside X11 range.")?,
             i16::try_from(rect.y).map_err(|_| "Capture y outside X11 range.")?,
-            WIDTH as u16,
-            HEIGHT as u16,
+            rect.width as u16,
+            rect.height as u16,
             u32::MAX,
         )
         .map_err(|e| e.to_string())?
         .reply()
         .map_err(|e| e.to_string())?;
-    if reply.data.len() != (WIDTH * HEIGHT * 4) as usize {
+    if reply.data.len() != (rect.width * rect.height * 4) as usize {
         return Err("Unexpected screen capture layout.".into());
     }
+    let mut rgb = Vec::with_capacity((rect.width * rect.height * 3) as usize);
+    for bytes in reply.data.as_chunks::<4>().0 {
+        let p = if setup.image_byte_order == ImageOrder::LSB_FIRST {
+            u32::from_le_bytes(*bytes)
+        } else {
+            u32::from_be_bytes(*bytes)
+        };
+        rgb.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+    }
+    Ok(rgb)
+}
+
+#[cfg(target_os = "linux")]
+pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
+    if rect.width != WIDTH || rect.height != HEIGHT {
+        return Err("Invalid image template area.".into());
+    }
+    let full = capture_rgb(rect)?;
     let mut rgb = Vec::with_capacity(CHANNELS);
     for y in (0..HEIGHT as usize).step_by(STRIDE) {
         for x in (0..WIDTH as usize).step_by(STRIDE) {
-            let i = (y * WIDTH as usize + x) * 4;
-            let bytes: [u8; 4] = reply.data[i..i + 4].try_into().unwrap();
-            let p = if setup.image_byte_order == ImageOrder::LSB_FIRST {
-                u32::from_le_bytes(bytes)
-            } else {
-                u32::from_be_bytes(bytes)
-            };
-            rgb.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+            let i = (y * WIDTH as usize + x) * 3;
+            rgb.extend_from_slice(&full[i..i + 3]);
         }
     }
     Ok(rgb)
 }
 
+#[cfg(windows)]
+fn capture_rgb(rect: Screen) -> Result<Vec<u8>, String> {
+    use std::{mem::size_of, ptr::null_mut};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    };
+    if !inside_desktop(rect) {
+        return Err("The captured screen region is no longer available.".into());
+    }
+    let mut pixels = vec![0_u8; (rect.width * rect.height * 4) as usize];
+    // SAFETY: all GDI objects belong to this function and are released below.
+    // The DIB buffer has room for every 32-bit pixel, with no row padding.
+    unsafe {
+        let dc = GetDC(null_mut());
+        if dc.is_null() {
+            return Err("Cannot access the screen.".into());
+        }
+        let memory = CreateCompatibleDC(dc);
+        if memory.is_null() {
+            ReleaseDC(null_mut(), dc);
+            return Err("Cannot create capture context.".into());
+        }
+        let bitmap = CreateCompatibleBitmap(dc, rect.width, rect.height);
+        if bitmap.is_null() {
+            DeleteDC(memory);
+            ReleaseDC(null_mut(), dc);
+            return Err("Cannot create capture bitmap.".into());
+        }
+        let previous = SelectObject(memory, bitmap);
+        let mut ok = !previous.is_null()
+            && BitBlt(memory, 0, 0, rect.width, rect.height, dc, rect.x, rect.y, SRCCOPY) != 0;
+        if !previous.is_null() {
+            SelectObject(memory, previous);
+        }
+        if ok {
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: rect.width,
+                biHeight: -rect.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            ok = GetDIBits(
+                dc,
+                bitmap,
+                0,
+                rect.height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            ) == rect.height;
+        }
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(null_mut(), dc);
+        if !ok {
+            return Err("Screen capture failed.".into());
+        }
+    }
+    let mut rgb = Vec::with_capacity((rect.width * rect.height * 3) as usize);
+    for p in pixels.as_chunks::<4>().0 {
+        rgb.extend([p[2], p[1], p[0]]);
+    }
+    Ok(rgb)
+}
+
+pub fn read_text(rect: Screen) -> Result<String, String> {
+    if rect.width != TEXT_WIDTH || rect.height != TEXT_HEIGHT {
+        return Err("Invalid OCR area.".into());
+    }
+    crate::ocr::recognize(&capture_rgb(rect)?, rect.width as usize, rect.height as usize)
+}
+
 fn inside_desktop(rect: Screen) -> bool {
-    if !rect.valid() || rect.width != WIDTH || rect.height != HEIGHT {
+    if !rect.valid()
+        || !matches!((rect.width, rect.height), (WIDTH, HEIGHT) | (TEXT_WIDTH, TEXT_HEIGHT))
+    {
         return false;
     }
     let (_, monitors) = crate::native::layout();
     monitors
         .iter()
-        .any(|m| m.contains(rect.x, rect.y) && m.contains(rect.x + WIDTH - 1, rect.y + HEIGHT - 1))
+        .any(|m| m.contains(rect.x, rect.y) && m.contains(rect.x + rect.width - 1, rect.y + rect.height - 1))
 }
 
 #[test]
@@ -223,6 +351,7 @@ fn rejects_missing_or_different_image() {
             height: HEIGHT,
         },
         rgb: rgb.clone(),
+        text: None,
     };
     assert!(p.matches(&rgb));
     assert!(!p.matches(&[]));

@@ -13,6 +13,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod ocr;
 mod vision;
 use eframe::egui;
 fn main() -> eframe::Result {

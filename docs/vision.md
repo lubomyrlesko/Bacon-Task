@@ -1,11 +1,12 @@
 # Visual waits (experimental)
 
 The visual-wait prototype works with local screen pixels. No AI, internet
-connection, screenshots sent to services, or additional packages are needed.
+connection or screenshots sent to services are needed. Image rules require no
+additional packages; text rules optionally use the local Tesseract CLI.
 
-1. Open the sequence editor and add a saved macro, then add **Wait for image**.
+1. Open the sequence editor and add a saved macro, then add **Visual wait**.
 2. Arrange the destination application as it will appear during playback.
-3. Click **Capture in 4s**, then move the pointer over a distinctive, stationary
+3. Click **Image • 4s**, then move the pointer over a distinctive, stationary
    part of the desired screen. The reference samples a 96 × 64 physical pixel
    rectangle centered at the pointer. Keep Bacon Task away from that rectangle.
 4. Choose a timeout (maximum 24 hours). After two matching samples, the next
@@ -31,9 +32,40 @@ The reference is deliberately small; choose a distinctive image and confirm
 that false positives do not trigger recovery. Use only a permitted automation
 target.
 
-New documents are format version 2. Version 1 documents can still be opened;
-visual waits require version 2. The Windows VK/scancode representation is
-unchanged. Older builds cannot read a v2 document. Keep backups before saving.
+New documents are format version 3. Versions 1 and 2 can still be opened;
+visual waits require version 2, and OCR requires version 3. The Windows VK/scancode representation is
+unchanged. Older builds cannot read a v3 document. Keep backups before saving.
+
+## Optional OCR text conditions
+
+Install Tesseract with English language data. On Ubuntu/Zorin:
+
+```sh
+sudo apt install tesseract-ocr tesseract-ocr-eng
+tesseract --version
+```
+
+On Windows use an installer linked by the [Tesseract documentation](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+Install English data and either use the default Program Files/Tesseract-OCR
+folder or add the installation directory to PATH.
+
+For the visual wait target or any watcher, click **Text • 4s** and place the
+pointer over the middle of the expected text. The 640 × 160 physical pixel
+region is centered on the pointer (clamped to its monitor), and the program
+shows the OCR result in its status line. Enter a distinctive expected phrase
+(e.g. "LEVEL UP" without the changing level number). Matching is based on
+consecutive complete words, ignoring case and punctuation. The method is
+still approximate; changing fonts, shadows, animation and low contrast can
+cause missed or wrong readings. A text condition can be mixed with image
+conditions in the same wait. OCR is never run during ordinary macro recording
+or playback; text conditions work only during visual waits.
+
+OCR sends an in-memory screenshot to a local Tesseract subprocess, with no
+network or temporary screenshot files. Each OCR call is bounded to five
+seconds and uses a single OpenMP thread. Emergency stop is checked between
+OCR reads, not inside the native screenshot or OCR call. Missing Tesseract,
+missing language data, or OCR failure stop the visual wait with an error.
+Allow sufficient timeout when using several text rules.
 
 ## Verification to perform
 

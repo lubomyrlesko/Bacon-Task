@@ -390,9 +390,10 @@ impl App {
                     Ok(()) => self.cfg.touch(path),
                     Err(e) => self.error = Some(e),
                 },
-                Reply::Captured(block, watcher, pattern) => {
+                Reply::Captured(block, watcher, mut pattern, preview) => {
                     if let Some(Document {
                         content: Content::Sequence { blocks },
+                        version,
                         ..
                     }) = &mut self.doc
                         && let Some(Block::WaitImage {
@@ -401,14 +402,28 @@ impl App {
                             ..
                         }) = blocks.get_mut(block)
                     {
-                        if let Some(index) = watcher {
-                            if let Some(w) = watchers.get_mut(index) {
-                                w.pattern = Some(pattern);
-                                self.dirty = true;
-                            }
+                        let slot = if let Some(index) = watcher {
+                            watchers.get_mut(index).map(|w| &mut w.pattern)
                         } else {
-                            *target = Some(pattern);
+                            Some(target)
+                        };
+                        if let Some(slot) = slot {
+                            if let Some(text) = &mut pattern.text {
+                                *version = crate::sequence::VERSION;
+                                if let Some(old_text) = slot.as_ref().and_then(|p| p.text.as_ref()) {
+                                    text.clone_from(old_text);
+                                }
+                            }
+                            *slot = Some(pattern);
                             self.dirty = true;
+                            if let Some(preview) = preview {
+                                let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                                self.error = Some(if preview.is_empty() {
+                                    "OCR found no text; recapture a clearer area.".into()
+                                } else {
+                                    format!("OCR read: {preview}")
+                                });
+                            }
                         }
                     }
                 }

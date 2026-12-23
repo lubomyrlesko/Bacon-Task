@@ -141,6 +141,10 @@ pub trait Output {
     fn image(&mut self, rect: Screen) -> Result<Vec<u8>, String> {
         crate::vision::sample(rect)
     }
+
+    fn text(&mut self, rect: Screen) -> Result<String, String> {
+        crate::vision::read_text(rect)
+    }
 }
 
 fn same(a: Action, b: Action) -> bool {
@@ -244,6 +248,14 @@ fn play_track<O: Output>(
     Ok(control.wait(start + Duration::from_millis(1)))
 }
 
+fn condition_matches<O: Output>(out: &mut O, pattern: &Pattern) -> Result<bool, String> {
+    if let Some(expected) = &pattern.text {
+        Ok(crate::ocr::matches(expected, &out.text(pattern.rect)?))
+    } else {
+        Ok(pattern.matches(&out.image(pattern.rect)?))
+    }
+}
+
 /// Poll only during a visual wait, using the existing interruptible clock.
 fn wait_image<O: Output>(
     out: &mut O,
@@ -263,17 +275,28 @@ fn wait_image<O: Output>(
         let now = {
             let mut c = control.lock();
             c.progress.state = State::Waiting;
-            c.progress.name = "Waiting for image".into();
+            c.progress.name = if target.text.is_some() {
+                "Waiting for text".into()
+            } else {
+                "Waiting for image".into()
+            };
             c.wait_until = end;
             c.elapsed()
         };
         if now >= end {
-            return Err("Image wait timed out; playback stopped.".into());
+            return Err("Visual wait timed out; playback stopped.".into());
         }
         let mut recovered = false;
         for (i, watcher) in watchers.iter().enumerate() {
-            let pattern = watcher.pattern.as_ref().ok_or("Missing watcher image.")?;
-            if !pattern.matches(&out.image(pattern.rect)?) {
+            let pattern = watcher.pattern.as_ref().ok_or("Missing watcher condition.")?;
+            let matching = condition_matches(out, pattern)?;
+            if !control.wait(Duration::ZERO) {
+                return Ok(false);
+            }
+            if control.lock().elapsed() >= end {
+                return Err("Visual wait timed out; playback stopped.".into());
+            }
+            if !matching {
                 continue;
             }
             // Require a second match; a transient frame must not trigger clicks.
@@ -281,9 +304,16 @@ fn wait_image<O: Output>(
                 return Ok(false);
             }
             if control.lock().elapsed() >= end {
-                return Err("Image wait timed out; playback stopped.".into());
+                return Err("Visual wait timed out; playback stopped.".into());
             }
-            if !pattern.matches(&out.image(pattern.rect)?) {
+            let confirmed = condition_matches(out, pattern)?;
+            if !control.wait(Duration::ZERO) {
+                return Ok(false);
+            }
+            if control.lock().elapsed() >= end {
+                return Err("Visual wait timed out; playback stopped.".into());
+            }
+            if !confirmed {
                 continue;
             }
             if retries[i] >= 3 {
@@ -304,7 +334,13 @@ fn wait_image<O: Output>(
             break;
         }
         if !recovered {
-            let seen = target.matches(&out.image(target.rect)?);
+            let seen = condition_matches(out, target)?;
+            if !control.wait(Duration::ZERO) {
+                return Ok(false);
+            }
+            if control.lock().elapsed() >= end {
+                return Err("Visual wait timed out; playback stopped.".into());
+            }
             if seen && target_seen {
                 control.lock().progress.state = State::Playing;
                 return Ok(true);
@@ -413,6 +449,7 @@ fn wait_image_matches_and_respects_emergency_stop() {
             height: 64,
         },
         rgb: rgb.clone(),
+        text: None,
     };
     let timeout = Delay {
         value: 3,
@@ -466,6 +503,7 @@ fn watcher_replays_once_then_continues_to_goal() {
         pattern: Some(Pattern {
             rect: popup_rect,
             rgb: popup.clone(),
+            text: None,
         }),
         recovery: Some(std::sync::Arc::new(Track {
             desktop: popup_rect,
@@ -479,6 +517,7 @@ fn watcher_replays_once_then_continues_to_goal() {
     let target = Pattern {
         rect: goal_rect,
         rgb: goal.clone(),
+        text: None,
     };
     let mut out = Fake {
         popup,
@@ -493,4 +532,32 @@ fn watcher_replays_once_then_continues_to_goal() {
     };
     assert!(wait_image(&mut out, &c, &target, timeout, &[watcher], 1.0).unwrap());
     assert_eq!(out.sends, 1);
+}
+
+#[test]
+fn text_condition_uses_ocr_instead_of_image() {
+    struct Fake;
+    impl Output for Fake {
+        fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {
+            panic!("Unexpected input")
+        }
+        fn image(&mut self, _: Screen) -> Result<Vec<u8>, String> {
+            panic!("Text condition should not compare pixels")
+        }
+        fn text(&mut self, _: Screen) -> Result<String, String> {
+            Ok("LEVEL\nUP 125".into())
+        }
+    }
+    let pattern = Pattern {
+        rect: Screen {
+            x: 0,
+            y: 0,
+            width: crate::vision::TEXT_WIDTH,
+            height: crate::vision::TEXT_HEIGHT,
+        },
+        rgb: vec![],
+        text: Some("Level Up".into()),
+    };
+    assert!(pattern.valid());
+    assert!(condition_matches(&mut Fake, &pattern).unwrap());
 }

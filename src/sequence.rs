@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const MAX_EVENTS: usize = 1_000_000;
 pub const MAX_BLOCKS: usize = 1024;
 pub const MAX_REPEAT: u32 = 999_999;
@@ -207,12 +207,12 @@ impl Block {
                     || !(1..=86400).contains(&timeout.seconds())
                     || watchers.len() > 4
                 {
-                    return Err("Capture a valid image and set a timeout up to 24 hours.".into());
+                    return Err("Capture an image or configure OCR text, and set a timeout up to 24 hours.".into());
                 }
                 let mut total = 0;
                 for watcher in watchers {
                     if !watcher.pattern.as_ref().is_some_and(Pattern::valid) {
-                        return Err("Capture an image for every watcher.".into());
+                        return Err("Capture an image or configure OCR text for every watcher.".into());
                     }
                     total += check_track(
                         watcher
@@ -369,7 +369,7 @@ impl Document {
         valid_name(&self.name) && (1..=MAX_EVENTS).contains(&self.events())
     }
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.version, 1 | VERSION) {
+        if !matches!(self.version, 1 | 2 | VERSION) {
             return Err(format!(
                 "Unsupported file version {}. Expected {VERSION}.",
                 self.version
@@ -390,6 +390,13 @@ impl Document {
                 for block in blocks {
                     if self.version == 1 && matches!(block, Block::WaitImage { .. }) {
                         return Err("Visual waits require document version 2.".into());
+                    }
+                    if self.version < 3
+                        && let Block::WaitImage { pattern, watchers, .. } = block
+                        && (pattern.as_ref().is_some_and(|p| p.text.is_some())
+                            || watchers.iter().any(|w| w.pattern.as_ref().is_some_and(|p| p.text.is_some())))
+                    {
+                        return Err("OCR waits require document version 3.".into());
                     }
                     total += block.validate()?;
                 }

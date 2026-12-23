@@ -568,7 +568,7 @@ impl App {
             });
         });
         ui.add_enabled_ui(blocks.len() < MAX_BLOCKS, |ui| {
-            if ui.button("+ Wait for image").clicked() {
+            if ui.button("+ Visual wait").clicked() {
                 *version = crate::sequence::VERSION;
                 blocks.push(Block::WaitImage {
                     pattern: None,
@@ -581,7 +581,7 @@ impl App {
                 self.dirty = true;
             }
         });
-        ui.weak("Blocks run in order. Capture images by hovering over the target after a 4-second delay.");
+        ui.weak("Blocks run in order. Select an image or OCR text region after a 4-second delay.");
         let mut movement = None;
         let len = blocks.len();
         egui::ScrollArea::vertical()
@@ -608,7 +608,7 @@ impl App {
                                             self.dirty |= before != *duration;
                                         }
                                         Block::WaitImage { .. } => {
-                                            ui.label("Wait for image");
+                                            ui.label("Visual wait");
                                         }
                                         Block::Play { name, .. } | Block::Repeat { name, .. } => {
                                             ui.add_sized(
@@ -657,29 +657,34 @@ impl App {
                                 });
                                 if let Block::WaitImage { pattern, timeout, watchers } = block {
                                     ui.horizontal(|ui| {
-                                        ui.label(if pattern.is_some() { "Image captured" } else { "No image" });
-                                        if ui.button("Capture in 4s").clicked() {
-                                            capture = Some((i, None));
-                                        }
                                         ui.label("Timeout");
                                         let before = *timeout;
                                         delay(ui, timeout, 1);
                                         self.dirty |= before != *timeout;
                                     });
-                                    ui.weak("Hover the target image at its center. Use a distinctive 96 × 64 px area.");
+                                    let (mode, changed) = visual_condition(ui, pattern);
+                                    if let Some(text) = mode {
+                                        capture = Some((i, None, text));
+                                    }
+                                    self.dirty |= changed;
                                     let mut remove = None;
                                     for (j, w) in watchers.iter_mut().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!("Watcher {}", j + 1));
-                                            if ui.button(if w.pattern.is_some() { "Recapture" } else { "Capture" }).clicked() {
-                                                capture = Some((i, Some(j)));
+                                        ui.push_id(j, |ui| {
+                                            ui.separator();
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("Watcher {}", j + 1));
+                                                if ui.button(if w.recovery.is_some() { "Change macro" } else { "Choose macro" }).clicked() {
+                                                    job = Some(Target::Recovery(i, j));
+                                                }
+                                                if ui.button("×").clicked() {
+                                                    remove = Some(j);
+                                                }
+                                            });
+                                            let (mode, changed) = visual_condition(ui, &mut w.pattern);
+                                            if let Some(text) = mode {
+                                                capture = Some((i, Some(j), text));
                                             }
-                                            if ui.button(if w.recovery.is_some() { "Change macro" } else { "Choose macro" }).clicked() {
-                                                job = Some(Target::Recovery(i, j));
-                                            }
-                                            if ui.button("×").clicked() {
-                                                remove = Some(j);
-                                            }
+                                            self.dirty |= changed;
                                         });
                                     }
                                     if let Some(j) = remove {
@@ -703,8 +708,8 @@ impl App {
             }
             self.dirty = true;
         }
-        if let Some((block, watcher)) = capture {
-            self.file(Job::Capture(block, watcher));
+        if let Some((block, watcher, text)) = capture {
+            self.file(Job::Capture(block, watcher, text));
         } else if let Some(target) = job {
             self.file(Job::Open(None, target))
         }
@@ -772,6 +777,40 @@ impl App {
             self.pending = None
         }
     }
+}
+/// Return the requested capture mode (true for OCR) and whether text was edited.
+fn visual_condition(
+    ui: &mut Ui,
+    pattern: &mut Option<crate::vision::Pattern>,
+) -> (Option<bool>, bool) {
+    let mut capture = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(match pattern.as_ref() {
+            Some(p) if p.text.is_some() => "OCR area set",
+            Some(_) => "Image captured",
+            None => "No condition",
+        });
+        if ui.button("Image • 4s").clicked() {
+            capture = Some(false);
+        }
+        if ui.button("Text • 4s").clicked() {
+            capture = Some(true);
+        }
+    });
+    let mut changed = false;
+    if let Some(text) = pattern.as_mut().and_then(|p| p.text.as_mut()) {
+        changed = ui
+            .add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("Expected text, e.g. LEVEL UP")
+                    .char_limit(128),
+            )
+            .changed();
+        ui.weak("OCR: 640 × 160 px centered on the cursor. Requires Tesseract (English).");
+    } else {
+        ui.weak("Image: 96 × 64 px centered on the cursor.");
+    }
+    (capture, changed)
 }
 fn goal(p: &Progress) -> String {
     p.total.map_or_else(|| "∞".into(), |n| n.to_string())
