@@ -23,7 +23,9 @@ impl Pattern {
             && self.rgb.len() == CHANNELS
             && self
                 .rgb
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .filter(|pixel| {
                     pixel
                         .iter()
@@ -40,7 +42,9 @@ impl Pattern {
         }
         let mut errors = 0;
         let mut sum = 0;
-        for (a, b) in self.rgb.chunks_exact(3).zip(rgb.chunks_exact(3)) {
+        let (reference, _) = self.rgb.as_chunks::<3>();
+        let (current, _) = rgb.as_chunks::<3>();
+        for (a, b) in reference.iter().zip(current) {
             let distance: u32 = a
                 .iter()
                 .zip(b)

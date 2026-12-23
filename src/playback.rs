@@ -423,3 +423,74 @@ fn wait_image_matches_and_respects_emergency_stop() {
     c.stop();
     assert!(!wait_image(&mut Fake(rgb), &c, &pattern, timeout, &[], 1.0).unwrap());
 }
+
+#[test]
+fn watcher_replays_once_then_continues_to_goal() {
+    struct Fake {
+        popup: Vec<u8>,
+        goal: Vec<u8>,
+        recovered: bool,
+        sends: usize,
+    }
+    impl Output for Fake {
+        fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {
+            self.recovered = true;
+            self.sends += 1;
+            Ok(())
+        }
+        fn image(&mut self, rect: Screen) -> Result<Vec<u8>, String> {
+            Ok(if rect.x == 0 && !self.recovered {
+                self.popup.clone()
+            } else if rect.x == 96 && self.recovered {
+                self.goal.clone()
+            } else {
+                vec![0; self.goal.len()]
+            })
+        }
+    }
+    let mut popup = vec![40; 96 / 4 * (64 / 4) * 3];
+    let len = popup.len();
+    popup[len / 2..].fill(220);
+    let goal: Vec<u8> = popup.iter().map(|&v| 255 - v).collect();
+    let popup_rect = Screen {
+        x: 0,
+        y: 0,
+        width: 96,
+        height: 64,
+    };
+    let goal_rect = Screen {
+        x: 96,
+        ..popup_rect
+    };
+    let watcher = Watcher {
+        pattern: Some(Pattern {
+            rect: popup_rect,
+            rgb: popup.clone(),
+        }),
+        recovery: Some(std::sync::Arc::new(Track {
+            desktop: popup_rect,
+            monitors: vec![popup_rect],
+            events: vec![crate::sequence::Event {
+                delay_us: 0,
+                action: Action::Move { x: 1, y: 1 },
+            }],
+        })),
+    };
+    let target = Pattern {
+        rect: goal_rect,
+        rgb: goal.clone(),
+    };
+    let mut out = Fake {
+        popup,
+        goal,
+        recovered: false,
+        sends: 0,
+    };
+    let c = Control::new(Options::default(), "test".into());
+    let timeout = Delay {
+        value: 10,
+        unit: crate::sequence::Unit::Seconds,
+    };
+    assert!(wait_image(&mut out, &c, &target, timeout, &[watcher], 1.0).unwrap());
+    assert_eq!(out.sends, 1);
+}
