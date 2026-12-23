@@ -76,10 +76,15 @@ impl App {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ctx = &cc.egui_ctx;
         paint::theme(ctx);
-        let RawWindowHandle::Win32(handle) = cc.window_handle()?.as_raw() else {
-            return Err("Windows required".into());
+        let window = match cc.window_handle()?.as_raw() {
+            #[cfg(windows)]
+            RawWindowHandle::Win32(h) => Window(h.hwnd.get()),
+            #[cfg(target_os = "linux")]
+            RawWindowHandle::Xlib(h) => Window(h.window as u32),
+            #[cfg(target_os = "linux")]
+            RawWindowHandle::Xcb(h) => Window(h.window.get()),
+            _ => return Err("Unsupported window system".into()),
         };
-        let window = Window(handle.hwnd.get());
         if let Some(pos) = cfg.position {
             window.restore_position(pos)
         }

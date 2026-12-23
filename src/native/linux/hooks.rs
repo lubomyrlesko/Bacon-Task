@@ -1,0 +1,552 @@
+use super::{
+    ResultX, Window, connect,
+    input::{Input, Keys, pointer},
+    screens,
+    tray::Tray,
+};
+use crate::{
+    config::Options,
+    hotkeys::{self, Command},
+    playback::{self, Control},
+    recorder::Recorder,
+    sequence::{Action, Block, Track},
+};
+use std::{
+    io::{Read, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::Instant,
+};
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        Event,
+        xinput::{self, ConnectionExt as _},
+        xkb::{self, ConnectionExt as _},
+        xproto::*,
+    },
+    rust_connection::RustConnection,
+};
+pub enum Request {
+    Bind([u8; 4]),
+    Tray(bool),
+    Record(Arc<AtomicUsize>),
+    Play(Vec<Block>, Options, Arc<Control>, bool),
+    Stop,
+    Quit,
+}
+pub enum Notice {
+    Shortcut(Command),
+    Recorded(Option<Track>),
+    Finished(Result<(), String>),
+    Error(String),
+    Bound(Result<(), String>),
+}
+
+pub struct Service {
+    tx: Sender<Request>,
+    pub rx: Receiver<Notice>,
+    wake: UnixStream,
+    thread: Option<JoinHandle<()>>,
+}
+impl Service {
+    pub fn start(
+        window: Window,
+        keys: [u8; 4],
+        tray: bool,
+        ctx: eframe::egui::Context,
+    ) -> Result<Self, String> {
+        let (tx, requests) = mpsc::channel();
+        let (notify, rx) = mpsc::channel();
+        let (wake, reader) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let writer = wake.try_clone().map_err(|e| e.to_string())?;
+        let thread = thread::Builder::new()
+            .name("X11 controls".into())
+            .spawn(move || {
+                let post = |event| {
+                    let _ = notify.send(event);
+                    ctx.request_repaint();
+                };
+                let result = pump(window, keys, tray, requests, reader, writer, &post);
+                if let Err(e) = result {
+                    window.show_from_tray();
+                    post(Notice::Finished(Err(format!(
+                        "X11 controls unavailable: {e}"
+                    ))));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            tx,
+            rx,
+            wake,
+            thread: Some(thread),
+        })
+    }
+    pub fn send(&self, r: Request) {
+        if self.tx.send(r).is_ok() {
+            let _ = (&self.wake).write_all(&[1]);
+        }
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.send(Request::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Bindings {
+    codes: Vec<u8>,
+    held: Vec<u8>,
+}
+impl Bindings {
+    fn bind(&mut self, c: &RustConnection, r: u32, map: &Keys, keys: [u8; 4]) -> ResultX<()> {
+        hotkeys::validate(keys)?;
+        let mut codes = vec![];
+        for n in keys.into_iter().chain([12]) {
+            let code = map
+                .code(hotkeys::virtual_key(n) as u16, 0, false)
+                .map_err(|_| format!("F{n} is unavailable on this keyboard."))?;
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        // Acquire new shortcuts before giving up any current ones.
+        for (i, &code) in codes.iter().enumerate() {
+            if !self.codes.contains(&code)
+                && c.grab_key(
+                    false,
+                    r,
+                    ModMask::ANY,
+                    code,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )?
+                .check()
+                .is_err()
+            {
+                for old in &codes[..i] {
+                    if !self.codes.contains(old) {
+                        c.ungrab_key(*old, r, ModMask::ANY)?;
+                    }
+                }
+                c.flush()?;
+                return Err(format!(
+                    "F{} conflicts with another shortcut. Check Settings.",
+                    keys.get(i).unwrap_or(&12)
+                )
+                .into());
+            }
+        }
+        for old in &self.codes {
+            if !codes.contains(old) {
+                c.ungrab_key(*old, r, ModMask::ANY)?;
+            }
+        }
+        c.flush()?;
+        self.codes = codes;
+        Ok(())
+    }
+    fn press(&mut self, code: u8) -> Option<Command> {
+        let i = self.codes.iter().position(|k| *k == code)?;
+        if self.held.contains(&code) {
+            return None;
+        }
+        self.held.push(code);
+        Some(*hotkeys::ACTIONS.get(i).unwrap_or(&Command::Stop))
+    }
+}
+
+struct Capture {
+    c: RustConnection,
+    root: u32,
+    rec: Recorder,
+    count: Arc<AtomicUsize>,
+}
+impl Capture {
+    fn start(count: Arc<AtomicUsize>) -> ResultX<Self> {
+        let (c, root) = connect()?;
+        let (desktop, monitors) = screens(&c, root)?;
+        c.xinput_xi_query_version(2, 1)?.reply()?;
+        let mask = xinput::XIEventMask::RAW_KEY_PRESS
+            | xinput::XIEventMask::RAW_KEY_RELEASE
+            | xinput::XIEventMask::RAW_BUTTON_PRESS
+            | xinput::XIEventMask::RAW_BUTTON_RELEASE
+            | xinput::XIEventMask::RAW_MOTION;
+        c.xinput_xi_select_events(
+            root,
+            &[xinput::EventMask {
+                deviceid: 1,
+                mask: vec![mask],
+            }],
+        )?
+        .check()?;
+        Ok(Self {
+            c,
+            root,
+            rec: Recorder::new(desktop, monitors),
+            count,
+        })
+    }
+    fn event(
+        &mut self,
+        e: Event,
+        win: Window,
+        tray: Option<&Tray>,
+        keys: &Keys,
+        b: &Bindings,
+    ) -> ResultX<()> {
+        let now = Instant::now();
+        let a = match e {
+            Event::XinputRawKeyPress(k) | Event::XinputRawKeyRelease(k) => {
+                let down = k.event_type == xinput::RAW_KEY_PRESS_EVENT;
+                let code = u8::try_from(k.detail)?;
+                if b.codes.contains(&code)
+                    || (down && self.c.get_input_focus()?.reply()?.focus == win.0)
+                {
+                    return Ok(());
+                }
+                keys.action(code, down)?
+            }
+            Event::XinputRawButtonPress(_)
+            | Event::XinputRawButtonRelease(_)
+            | Event::XinputRawMotion(_) => {
+                let (n, down) = match e {
+                    Event::XinputRawButtonPress(k) => (k.detail, true),
+                    Event::XinputRawButtonRelease(k) => (k.detail, false),
+                    _ => (0, false),
+                };
+                let p = self.c.query_pointer(self.root)?.reply()?;
+                let (x, y) = (i32::from(p.root_x), i32::from(p.root_y));
+                if !self.rec.track.desktop.contains(x, y) {
+                    return Err("Desktop changed while recording".into());
+                }
+                if n != 0 || !self.rec.dragging() {
+                    for id in std::iter::once(win.0).chain(tray.map(|t| t.0)) {
+                        let t = self
+                            .c
+                            .translate_coordinates(self.root, id, p.root_x, p.root_y)?
+                            .reply()?;
+                        if t.dst_x >= 0 && t.dst_y >= 0 {
+                            let g = self.c.get_geometry(id)?.reply()?;
+                            if (t.dst_x as u16) < g.width
+                                && (t.dst_y as u16) < g.height
+                                && self.c.get_window_attributes(id)?.reply()?.map_state
+                                    == MapState::VIEWABLE
+                                && (n == 0 || down || !self.rec.dragging())
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                let Some(action) = pointer(n, down, x, y) else {
+                    return Ok(());
+                };
+                action
+            }
+            _ => return Ok(()),
+        };
+        let ok = self.rec.push(a, now);
+        self.count
+            .store(self.rec.track.events.len(), Ordering::Relaxed);
+        if !ok {
+            return Err("Recording event limit reached".into());
+        }
+        Ok(())
+    }
+}
+fn finish(cap: &mut Option<Capture>, post: &impl Fn(Notice)) {
+    if let Some(session) = cap.take() {
+        let track = session.rec.track;
+        drop(session.c);
+        post(Notice::Recorded(
+            (!track.events.is_empty()).then_some(track),
+        ));
+    }
+}
+
+struct Worker {
+    ctrl: Arc<Control>,
+    handle: Option<JoinHandle<Result<(), String>>>,
+    restore: Option<Window>,
+}
+impl Worker {
+    fn join(&mut self) -> Result<(), String> {
+        self.ctrl.stop();
+        let result = self.handle.take().map_or(Ok(()), |h| {
+            h.join()
+                .unwrap_or_else(|_| Err("Playback worker failed".into()))
+        });
+        if let Some(w) = self.restore.take() {
+            w.show_from_tray()
+        }
+        result
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+fn fd(n: i32) -> libc::pollfd {
+    libc::pollfd {
+        fd: n,
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+fn pump(
+    win: Window,
+    mut keys: [u8; 4],
+    tray_enabled: bool,
+    rx: Receiver<Request>,
+    mut reader: UnixStream,
+    writer: UnixStream,
+    post: &impl Fn(Notice),
+) -> ResultX<()> {
+    let (c, r) = connect()?;
+    c.xkb_use_extension(1, 0)?.reply()?;
+    let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+    let flags = c
+        .xkb_per_client_flags(256u16, flag, flag, 0u32.into(), 0u32.into(), 0u32.into())?
+        .reply()?;
+    if !flags.value.contains(flag) {
+        return Err("XKB detectable repeat required".into());
+    }
+    let mut map = Keys::read(&c)?;
+    let mut bindings = Bindings::default();
+    if let Err(e) = bindings.bind(&c, r, &map, keys) {
+        post(Notice::Error(e.to_string()))
+    }
+    let mut tray = tray_enabled.then(|| Tray::dock(&c, r).ok()).flatten();
+    let mut cap: Option<Capture> = None;
+    let mut worker: Option<Worker> = None;
+    loop {
+        while let Some(e) = c.poll_for_event()? {
+            match e {
+                Event::KeyRelease(k) => bindings.held.retain(|v| *v != k.detail),
+                Event::KeyPress(k) if k.response_type & 128 == 0 => {
+                    if let Some(cmd) = bindings.press(k.detail) {
+                        if let Some(w) = &worker {
+                            match cmd {
+                                Command::Stop => w.ctrl.stop(),
+                                Command::Pause => w.ctrl.toggle(),
+                                _ => {}
+                            }
+                        } else if cap.is_some() {
+                            if matches!(cmd, Command::Stop | Command::Record) {
+                                finish(&mut cap, post)
+                            }
+                        } else {
+                            post(Notice::Shortcut(cmd))
+                        }
+                    }
+                }
+                Event::MappingNotify(m) if m.request == Mapping::KEYBOARD => {
+                    if let Some(w) = &worker {
+                        w.ctrl.stop()
+                    }
+                    finish(&mut cap, post);
+                    map = Keys::read(&c)?;
+                    if let Err(e) = bindings.bind(&c, r, &map, keys) {
+                        c.ungrab_key(0, r, ModMask::ANY)?;
+                        bindings = Bindings::default();
+                        post(Notice::Error(e.to_string()))
+                    }
+                }
+                Event::Expose(e) => {
+                    if let Some(t) = &tray
+                        && t.0 == e.window
+                    {
+                        let _ = t.paint(&c);
+                    }
+                }
+                Event::ButtonPress(e) if tray.as_ref().is_some_and(|t| t.0 == e.event) => {
+                    win.show_from_tray()
+                }
+                Event::DestroyNotify(e) if tray.as_ref().is_some_and(|t| t.0 == e.window) => {
+                    tray = None
+                }
+                _ => {}
+            }
+        }
+        if worker
+            .as_ref()
+            .is_some_and(|w| w.handle.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            post(Notice::Finished(worker.take().unwrap().join()))
+        }
+        for req in rx.try_iter() {
+            match req {
+                Request::Quit => return Ok(()),
+                Request::Stop => {
+                    finish(&mut cap, post);
+                    if let Some(w) = &worker {
+                        w.ctrl.stop()
+                    }
+                }
+                Request::Tray(enabled) => {
+                    if !enabled {
+                        if let Some(t) = tray.take() {
+                            c.destroy_window(t.0)?;
+                            c.flush()?;
+                        }
+                    } else if tray.is_none() {
+                        tray = Tray::dock(&c, r).ok()
+                    }
+                }
+                Request::Bind(new) => {
+                    let result = bindings.bind(&c, r, &map, new).map_err(|e| e.to_string());
+                    if result.is_ok() {
+                        keys = new
+                    }
+                    post(Notice::Bound(result))
+                }
+                Request::Record(_) | Request::Play(..)
+                    if bindings.codes.is_empty() || worker.is_some() || cap.is_some() =>
+                {
+                    post(Notice::Finished(Err(
+                        "Session busy or global shortcuts unavailable. Check Settings and F12."
+                            .into(),
+                    )))
+                }
+                Request::Record(n) => match Capture::start(n) {
+                    Ok(session) => cap = Some(session),
+                    Err(e) => post(Notice::Finished(Err(e.to_string()))),
+                },
+                Request::Play(blocks, opts, ctrl, hide) => {
+                    let mut out = match Input::prepare(map.clone(), &bindings.codes, &blocks) {
+                        Ok(out) => out,
+                        Err(e) => {
+                            post(Notice::Finished(Err(e.to_string())));
+                            continue;
+                        }
+                    };
+                    let control = ctrl.clone();
+                    let mut wake = writer.try_clone()?;
+                    if hide {
+                        c.unmap_window(win.0)?.check()?;
+                    }
+                    let handle =
+                        thread::Builder::new()
+                            .name("XTEST playback".into())
+                            .spawn(move || {
+                                let result =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        playback::run(&mut out, &control, &blocks, opts)
+                                    }))
+                                    .unwrap_or_else(|_| Err("Playback worker failed".into()));
+                                let _ = wake.write_all(&[2]);
+                                result
+                            })?;
+                    worker = Some(Worker {
+                        ctrl,
+                        handle: Some(handle),
+                        restore: hide.then_some(win),
+                    });
+                }
+            }
+        }
+        if let Some(session) = &mut cap
+            && let Some(e) = session.c.poll_for_event()?
+        {
+            if let Err(e) = session.event(e, win, tray.as_ref(), &map, &bindings) {
+                finish(&mut cap, post);
+                post(Notice::Error(e.to_string()))
+            }
+            continue;
+        }
+        // Wake only for an X event, a UI request or completion of playback.
+        let mut fds = [
+            fd(reader.as_raw_fd()),
+            fd(c.stream().as_raw_fd()),
+            fd(cap.as_ref().map_or(-1, |s| s.c.stream().as_raw_fd())),
+        ];
+        // SAFETY: the three borrowed descriptors outlive this blocking call.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e.into());
+        }
+        if fds[0].revents != 0 {
+            let mut buf = [0; 1];
+            reader.read_exact(&mut buf)?;
+            if buf[0] == 2
+                && let Some(mut w) = worker.take()
+            {
+                post(Notice::Finished(w.join()))
+            }
+        }
+    }
+}
+
+#[test]
+fn repeat_and_fixed_stop() {
+    let mut b = Bindings {
+        codes: vec![74, 75, 76, 77, 78],
+        held: vec![],
+    };
+    assert_eq!(b.press(74), Some(Command::Record));
+    assert_eq!(b.press(74), None);
+    assert_eq!(b.press(78), Some(Command::Stop));
+}
+#[test]
+#[ignore = "isolated Xvfb only"]
+fn x11_integration() -> ResultX<()> {
+    use crate::playback::Output;
+    let (c, r) = connect()?;
+    let map = Keys::read(&c)?;
+    let mut b = Bindings::default();
+    b.bind(&c, r, &map, [8, 9, 10, 12])?;
+    let (other, root) = connect()?;
+    assert!(
+        Bindings::default()
+            .bind(&other, root, &map, [8, 9, 10, 12])
+            .is_err()
+    );
+    let mut cap = Capture::start(Arc::new(AtomicUsize::new(0)))?;
+    let mut out = Input::prepare(map.clone(), &b.codes, &[])?;
+    let desktop = screens(&c, r)?.0;
+    out.send(Action::Move { x: 51, y: 72 }, desktop, false)?;
+    let p = c.query_pointer(r)?.reply()?;
+    assert_eq!((p.root_x, p.root_y), (51, 72));
+    for down in [true, false] {
+        out.send(
+            Action::Key {
+                vk: 65,
+                scan: 30,
+                extended: false,
+                down,
+            },
+            desktop,
+            false,
+        )?;
+    }
+    cap.c.get_input_focus()?.reply()?;
+    while let Some(e) = cap.c.poll_for_event()? {
+        cap.event(e, Window(r), None, &map, &b)?;
+    }
+    assert!(cap.rec.track.events.iter().any(|e| matches!(
+        e.action,
+        Action::Key {
+            vk: 65,
+            down: true,
+            ..
+        }
+    )));
+    Ok(())
+}

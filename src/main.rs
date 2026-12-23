@@ -1,6 +1,10 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod config;
 mod hotkeys;
+#[cfg(windows)]
+mod native;
+#[cfg(target_os = "linux")]
+#[path = "native/linux/mod.rs"]
 mod native;
 mod playback;
 mod recorder;
@@ -11,6 +15,10 @@ mod tests;
 mod ui;
 use eframe::egui;
 fn main() -> eframe::Result {
+    #[cfg(target_os = "linux")]
+    if !native::supported_session() {
+        return Ok(());
+    }
     let (cfg, error) = storage::settings();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png"))
         .expect("embedded PNG");

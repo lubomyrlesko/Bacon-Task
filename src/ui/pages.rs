@@ -505,7 +505,11 @@ impl App {
                         }
                     });
                 });
+                #[cfg(target_os = "linux")]
+                ui.weak("X11 • F12 always stops playback. Only open trusted files.");
+                #[cfg(windows)]
                 ui.weak("F12 is reserved by Windows. Emergency stop is active during a session.");
+                #[cfg(windows)]
                 ui.weak("Only open trusted files. Windows can block input to elevated apps.");
             });
     }

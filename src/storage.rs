@@ -28,8 +28,14 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         .unwrap_or_default()
         .as_nanos();
     let temp = parent.join(format!(".bacon-{}-{nonce}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     let mut out = BufWriter::new(
-        OpenOptions::new()
+        options
             .write(true)
             .create_new(true)
             .open(&temp)
@@ -63,6 +69,21 @@ pub fn save(path: &Path, doc: &Document) -> Result<(), String> {
     doc.validate()?;
     write(path, doc)
 }
+#[cfg(target_os = "linux")]
+fn config_file() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".config"))
+        })
+        .unwrap_or_else(|| PathBuf::from("/dev/null"))
+        .join("bacon-task/settings.json")
+}
+#[cfg(windows)]
 fn config_file() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

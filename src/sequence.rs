@@ -31,6 +31,7 @@ impl Screen {
     }
 
     /// Map recorded physical pixels into the inclusive SendInput virtual desktop range.
+    #[cfg(any(windows, test))]
     pub fn absolute(self, x: i32, y: i32) -> (i32, i32) {
         let map = |v: i32, origin: i32, n: i32| {
             let px = i64::from(v) - i64::from(origin);
