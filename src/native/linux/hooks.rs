@@ -200,7 +200,9 @@ impl Bindings {
         Ok(())
     }
     fn is_stop_key(&self, code: u8) -> bool {
-        self.codes.get(3..).is_some_and(|codes| codes.contains(&code))
+        self.codes
+            .get(3..)
+            .is_some_and(|codes| codes.contains(&code))
     }
     fn press(&mut self, code: u8) -> Option<Command> {
         let i = self.codes.iter().position(|k| *k == code)?;
@@ -600,7 +602,14 @@ fn x11_integration() -> ResultX<()> {
     // from claiming F8 alone, but a second instance grabbing F8 must fail.
     let f8 = map.code(hotkeys::virtual_key(8) as u16, 0, false)?;
     other
-        .grab_key(false, root, ModMask::M1, f8, GrabMode::ASYNC, GrabMode::ASYNC)?
+        .grab_key(
+            false,
+            root,
+            ModMask::M1,
+            f8,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )?
         .check()?;
     let mut b = Bindings::default();
     b.bind(&c, r, &map, [8, 9, 10, 12])?;
