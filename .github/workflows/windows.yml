@@ -25,9 +25,50 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Package the portable build
+        shell: pwsh
+        run: ./tools/package.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: bacon-task-windows-x64
-          path: target/release/BaconTask.exe
+          path: |
+            dist/BaconTask.exe
+            dist/bacon-task-source.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
+
+  publish-initial-release:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: bacon-task-v0.1.1
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: bacon-task-windows-x64
+          path: dist
+      - name: Publish Bacon Task v0.1.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag=v0.1.1
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          version=$(unzip -p dist/bacon-task-source.zip bacon-task/Cargo.toml | awk -F '"' '/^version = / { print $2; exit }')
+          if [[ "v$version" != "$tag" ]]; then
+            echo "Skipping initial release for version $version."
+            exit 0
+          fi
+          (cd dist && tr -d '\r' < SHA256SUMS.txt | sha256sum --check)
+          gh release create "$tag" dist/BaconTask.exe dist/bacon-task-source.zip dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Bacon Task 0.1.1" \
+            --notes "First portable release for Windows x64. Download BaconTask.exe and run it without an installer. This build is unsigned. F8 records, F9 plays, F10 pauses or resumes, and F12 stops. See docs/testing.md in the source for verification details."
+
