@@ -64,6 +64,8 @@ pub struct App {
     page: Page,
     draft_keys: [u8; 4],
     binding: bool,
+    #[cfg(target_os = "linux")]
+    shared_shortcuts: bool,
     error: Option<String>,
     pending: Option<Pending>,
     exit: bool,
@@ -109,6 +111,8 @@ impl App {
             last: Progress::default(),
             page: Page::Main,
             binding: false,
+            #[cfg(target_os = "linux")]
+            shared_shortcuts: false,
             error,
             pending: None,
             exit: false,
@@ -378,6 +382,8 @@ impl App {
                         Err(e) => self.error = Some(e),
                     }
                 }
+                #[cfg(target_os = "linux")]
+                Notice::SharedShortcuts(shared) => self.shared_shortcuts = shared,
                 Notice::Error(e) => self.error = Some(e),
             }
         }

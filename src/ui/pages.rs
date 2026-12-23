@@ -506,7 +506,16 @@ impl App {
                     });
                 });
                 #[cfg(target_os = "linux")]
-                ui.weak("X11 • F12 requests emergency stop. Only open trusted files.");
+                {
+                    if self.shared_shortcuts {
+                        ui.colored_label(PEACH, "X11 shared shortcuts active");
+                        ui.weak(
+                            "The desktop or game may also receive these keys. Test F12 before playback.",
+                        );
+                    } else {
+                        ui.weak("X11 • F12 requests emergency stop. Only open trusted files.");
+                    }
+                }
                 #[cfg(windows)]
                 ui.weak("F12 is reserved by Windows. Emergency stop is active during a session.");
                 #[cfg(windows)]
