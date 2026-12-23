@@ -48,6 +48,7 @@ pub enum Notice {
     Finished(Result<(), String>),
     Error(String),
     Bound(Result<(), String>),
+    SharedShortcuts(bool),
 }
 
 pub struct Service {
@@ -64,6 +65,7 @@ impl Service {
         tray: bool,
         ctx: eframe::egui::Context,
     ) -> Result<Self, String> {
+        let guard = crate::storage::linux_instance_guard()?;
         let (tx, requests) = mpsc::channel();
         let (notify, rx) = mpsc::channel();
         let failure = notify.clone();
@@ -72,6 +74,7 @@ impl Service {
         let thread = thread::Builder::new()
             .name("X11 controls".into())
             .spawn(move || {
+                let _guard = guard;
                 let post = |event| {
                     let _ = notify.send(event);
                     ctx.request_repaint();
@@ -116,10 +119,38 @@ impl Drop for Service {
     }
 }
 
+// Only grab bare function keys and lock-key variants. Grabbing AnyModifier
+// also claims desktop shortcuts such as Alt+F8 and Alt+F10 on GNOME.
+fn shortcut_modifiers(c: &RustConnection, map: &Keys) -> ResultX<Vec<ModMask>> {
+    let locks = [
+        map.code(0x14, 0, false).ok(), // Caps Lock
+        map.code(0x90, 0, true).ok(),  // Num Lock
+        map.code(0x91, 0, false).ok(), // Scroll Lock
+    ];
+    let mapping = c.get_modifier_mapping()?.reply()?.keycodes;
+    let per_modifier = mapping.len() / 8;
+    let mut masks = vec![0_u16];
+    if per_modifier > 0 {
+        for (i, group) in mapping.chunks_exact(per_modifier).enumerate() {
+            let mut keys = group.iter().copied().filter(|&key| key != 0).peekable();
+            // Ignore a modifier only if every key in the group is a lock key.
+            if keys.peek().is_some() && keys.all(|key| locks.contains(&Some(key))) {
+                let bit = 1_u16 << i;
+                let variants: Vec<_> = masks.iter().map(|mask| mask | bit).collect();
+                masks.extend(variants);
+            }
+        }
+    }
+    Ok(masks.into_iter().map(ModMask::from).collect())
+}
+
 #[derive(Default)]
 struct Bindings {
     codes: Vec<u8>,
     held: Vec<u8>,
+    grabs: Vec<(u8, ModMask)>,
+    modifiers: Vec<ModMask>,
+    shared: bool,
 }
 impl Bindings {
     fn bind(&mut self, c: &RustConnection, r: u32, map: &Keys, keys: [u8; 4]) -> ResultX<()> {
@@ -133,41 +164,55 @@ impl Bindings {
                 codes.push(code);
             }
         }
-        // Acquire new shortcuts before giving up any current ones.
-        for (i, &code) in codes.iter().enumerate() {
-            if !self.codes.contains(&code)
-                && c.grab_key(
-                    false,
-                    r,
-                    ModMask::ANY,
-                    code,
-                    GrabMode::ASYNC,
-                    GrabMode::ASYNC,
-                )?
+        let modifiers = shortcut_modifiers(c, map)?;
+        let desired: Vec<_> = codes
+            .iter()
+            .flat_map(|&code| modifiers.iter().map(move |&mask| (code, mask)))
+            .collect();
+        // Try exclusive plain-key grabs first. If another X11 client owns
+        // any shortcut, use XI2 raw events for all controls instead.
+        let mut acquired = vec![];
+        let mut shared = false;
+        for &(code, mask) in &desired {
+            if self.grabs.contains(&(code, mask)) {
+                continue;
+            }
+            if c.grab_key(false, r, mask, code, GrabMode::ASYNC, GrabMode::ASYNC)?
                 .check()
                 .is_err()
             {
-                for old in &codes[..i] {
-                    if !self.codes.contains(old) {
-                        c.ungrab_key(*old, r, ModMask::ANY)?;
-                    }
-                }
-                c.flush()?;
-                return Err(format!(
-                    "F{} conflicts with another shortcut. Check Settings.",
-                    keys.get(i).unwrap_or(&12)
-                )
-                .into());
+                shared = true;
+                break;
             }
+            acquired.push((code, mask));
         }
-        for old in &self.codes {
-            if !codes.contains(old) {
-                c.ungrab_key(*old, r, ModMask::ANY)?;
+        if shared {
+            for (code, mask) in acquired.into_iter().chain(self.grabs.drain(..)) {
+                c.ungrab_key(code, r, mask)?.check()?;
             }
+        } else {
+            for &(old, mask) in &self.grabs {
+                if !desired.contains(&(old, mask)) {
+                    c.ungrab_key(old, r, mask)?.check()?;
+                }
+            }
+            self.grabs = desired;
         }
         c.flush()?;
         self.codes = codes;
+        self.modifiers = modifiers;
+        self.shared = shared;
+        self.held.clear();
         Ok(())
+    }
+    fn plain(&self, c: &RustConnection, root: u32) -> ResultX<bool> {
+        let mask = u16::from(c.query_pointer(root)?.reply()?.mask) & 0xff;
+        Ok(self.modifiers.contains(&ModMask::from(mask)))
+    }
+    fn is_stop_key(&self, code: u8) -> bool {
+        self.codes
+            .get(3..)
+            .is_some_and(|codes| codes.contains(&code))
     }
     fn press(&mut self, code: u8) -> Option<Command> {
         let i = self.codes.iter().position(|k| *k == code)?;
@@ -321,6 +366,27 @@ impl Drop for Worker {
     }
 }
 
+fn dispatch(
+    cmd: Command,
+    cap: &mut Option<Capture>,
+    worker: &Option<Worker>,
+    post: &impl Fn(Notice),
+) {
+    if let Some(w) = worker {
+        match cmd {
+            Command::Stop => w.ctrl.stop(),
+            Command::Pause => w.ctrl.toggle(),
+            _ => {}
+        }
+    } else if cap.is_some() {
+        if matches!(cmd, Command::Stop | Command::Record) {
+            finish(cap, post);
+        }
+    } else {
+        post(Notice::Shortcut(cmd));
+    }
+}
+
 fn fd(n: i32) -> libc::pollfd {
     libc::pollfd {
         fd: n,
@@ -349,8 +415,22 @@ fn pump(
     }
     let mut map = Keys::read(&c)?;
     let mut bindings = Bindings::default();
-    if let Err(e) = bindings.bind(&c, r, &map, keys) {
-        post(Notice::Error(e.to_string()))
+    // XI2 2.1 raw events are delivered even when another client grabs input.
+    let xi = c.xinput_xi_query_version(2, 1)?.reply()?;
+    if (xi.major_version, xi.minor_version) < (2, 1) {
+        return Err("XInput 2.1 is required for global shortcuts".into());
+    }
+    c.xinput_xi_select_events(
+        r,
+        &[xinput::EventMask {
+            deviceid: 1,
+            mask: vec![xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE],
+        }],
+    )?
+    .check()?;
+    match bindings.bind(&c, r, &map, keys) {
+        Ok(()) => post(Notice::SharedShortcuts(bindings.shared)),
+        Err(e) => post(Notice::Error(e.to_string())),
     }
     let mut tray = tray_enabled.then(|| Tray::dock(&c, r).ok()).flatten();
     let mut cap: Option<Capture> = None;
@@ -358,34 +438,49 @@ fn pump(
     loop {
         while let Some(e) = c.poll_for_event()? {
             match e {
-                Event::KeyRelease(k) => bindings.held.retain(|v| *v != k.detail),
-                Event::KeyPress(k) if k.response_type & 128 == 0 => {
-                    if let Some(cmd) = bindings.press(k.detail) {
+                Event::XinputRawKeyPress(k) => {
+                    let code = u8::try_from(k.detail)?;
+                    if bindings.is_stop_key(code) && (worker.is_some() || cap.is_some()) {
+                        // Emergency stop also works with held modifiers.
                         if let Some(w) = &worker {
-                            match cmd {
-                                Command::Stop => w.ctrl.stop(),
-                                Command::Pause => w.ctrl.toggle(),
-                                _ => {}
-                            }
-                        } else if cap.is_some() {
-                            if matches!(cmd, Command::Stop | Command::Record) {
-                                finish(&mut cap, post)
-                            }
-                        } else {
-                            post(Notice::Shortcut(cmd))
+                            w.ctrl.stop();
                         }
+                        finish(&mut cap, post);
+                    } else if bindings.shared
+                        && bindings.codes.contains(&code)
+                        && bindings.plain(&c, r)?
+                        && !k.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
+                        && let Some(cmd) = bindings.press(code)
+                    {
+                        dispatch(cmd, &mut cap, &worker, post);
                     }
                 }
-                Event::MappingNotify(m) if m.request == Mapping::KEYBOARD => {
+                Event::XinputRawKeyRelease(k) if bindings.shared => {
+                    bindings.held.retain(|v| u32::from(*v) != k.detail);
+                }
+                Event::KeyRelease(k) if !bindings.shared => {
+                    bindings.held.retain(|v| *v != k.detail);
+                }
+                Event::KeyPress(k) if !bindings.shared && k.response_type & 128 == 0 => {
+                    if let Some(cmd) = bindings.press(k.detail) {
+                        dispatch(cmd, &mut cap, &worker, post);
+                    }
+                }
+                Event::MappingNotify(m)
+                    if matches!(m.request, Mapping::KEYBOARD | Mapping::MODIFIER) =>
+                {
                     if let Some(w) = &worker {
                         w.ctrl.stop()
                     }
                     finish(&mut cap, post);
                     map = Keys::read(&c)?;
-                    if let Err(e) = bindings.bind(&c, r, &map, keys) {
-                        c.ungrab_key(0, r, ModMask::ANY)?;
-                        bindings = Bindings::default();
-                        post(Notice::Error(e.to_string()))
+                    match bindings.bind(&c, r, &map, keys) {
+                        Ok(()) => post(Notice::SharedShortcuts(bindings.shared)),
+                        Err(e) => {
+                            c.ungrab_key(0, r, ModMask::ANY)?.check()?;
+                            bindings = Bindings::default();
+                            post(Notice::Error(e.to_string()));
+                        }
                     }
                 }
                 Event::Expose(e) => {
@@ -426,16 +521,20 @@ fn pump(
                 Request::Bind(new) => {
                     let result = bindings.bind(&c, r, &map, new).map_err(|e| e.to_string());
                     if result.is_ok() {
-                        keys = new
+                        keys = new;
+                        post(Notice::SharedShortcuts(bindings.shared));
                     }
                     post(Notice::Bound(result))
                 }
-                Request::Record(_) | Request::Play(..)
-                    if bindings.codes.is_empty() || worker.is_some() || cap.is_some() =>
-                {
+                Request::Record(_) | Request::Play(..) if bindings.codes.is_empty() => {
                     post(Notice::Finished(Err(
-                        "Session busy or global shortcuts unavailable. Check Settings and F12."
+                        "No global shortcuts configured. Reset and apply shortcuts in Settings."
                             .into(),
+                    )))
+                }
+                Request::Record(_) | Request::Play(..) if worker.is_some() || cap.is_some() => {
+                    post(Notice::Finished(Err(
+                        "Another recording or playback is still active.".into(),
                     )))
                 }
                 Request::Record(n) => match Capture::start(n, win) {
@@ -528,6 +627,7 @@ fn repeat_and_fixed_stop() {
     let mut b = Bindings {
         codes: vec![74, 75, 76, 77, 78],
         held: vec![],
+        ..Default::default()
     };
     assert_eq!(b.press(74), Some(Command::Record));
     assert_eq!(b.press(74), None);
@@ -539,14 +639,27 @@ fn x11_integration() -> ResultX<()> {
     use crate::playback::Output;
     let (c, r) = connect()?;
     let map = Keys::read(&c)?;
+    let (other, root) = connect()?;
+    // GNOME uses Alt+F8/Alt+F10. A modified grab must not prevent Bacon Task
+    // from claiming F8 alone, but a competing plain F8 grab uses shared mode.
+    let f8 = map.code(hotkeys::virtual_key(8) as u16, 0, false)?;
+    other
+        .grab_key(
+            false,
+            root,
+            ModMask::M1,
+            f8,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )?
+        .check()?;
     let mut b = Bindings::default();
     b.bind(&c, r, &map, [8, 9, 10, 12])?;
-    let (other, root) = connect()?;
-    assert!(
-        Bindings::default()
-            .bind(&other, root, &map, [8, 9, 10, 12])
-            .is_err()
-    );
+    assert!(!b.shared);
+    let mut fallback = Bindings::default();
+    fallback.bind(&other, root, &map, [8, 9, 10, 12])?;
+    assert!(fallback.shared);
+    assert!(fallback.grabs.is_empty());
     let mut cap = Capture::start(Arc::new(AtomicUsize::new(0)), Window(r))?;
     let mut out = Input::prepare(map.clone(), &b.codes, &[])?;
     let desktop = screens(&c, r)?.0;
@@ -583,6 +696,17 @@ fn x11_integration() -> ResultX<()> {
 #[test]
 #[ignore = "isolated Xvfb only"]
 fn x11_integration_service() -> ResultX<()> {
+    service_test(false)
+}
+
+#[test]
+#[ignore = "isolated Xvfb only"]
+fn x11_integration_service_shared() -> ResultX<()> {
+    service_test(true)
+}
+
+#[cfg(test)]
+fn service_test(shared: bool) -> ResultX<()> {
     use crate::{
         playback::Output,
         sequence::{Button, Event as MacroEvent, Track},
@@ -606,9 +730,27 @@ fn x11_integration_service() -> ResultX<()> {
     .check()?;
     c.map_window(id)?.check()?;
     let keys = [8, 9, 10, 12];
+    if shared {
+        let map = Keys::read(&c)?;
+        for n in keys {
+            let code = map.code(hotkeys::virtual_key(n) as u16, 0, false)?;
+            c.grab_key(
+                false,
+                r,
+                ModMask::ANY,
+                code,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )?
+            .check()?;
+        }
+    }
     let service = Service::start(Window(id), keys, false, Default::default())?;
+    assert!(crate::storage::linux_instance_guard().is_err());
     let receive = || service.rx.recv_timeout(Duration::from_secs(3));
+    assert!(matches!(receive()?, Notice::SharedShortcuts(mode) if mode == shared));
     service.send(Request::Bind(keys));
+    assert!(matches!(receive()?, Notice::SharedShortcuts(mode) if mode == shared));
     match receive()? {
         Notice::Bound(Ok(())) => {}
         Notice::Bound(Err(e)) | Notice::Finished(Err(e)) | Notice::Error(e) => return Err(e.into()),
@@ -707,7 +849,31 @@ fn x11_integration_service() -> ResultX<()> {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(control.snapshot().state, playback::State::Paused);
-    key(0x7b, 88)?;
+    // F12 must still stop while a modifier is physically held, without
+    // taking ownership of the desktop's Ctrl+F12 shortcut.
+    let mut modifier = Input::prepare(Keys::read(&c)?, &[], &[])?;
+    modifier.send(
+        Action::Key {
+            vk: 162,
+            scan: 29,
+            extended: false,
+            down: true,
+        },
+        d,
+        false,
+    )?;
+    let stop_result = key(0x7b, 88);
+    modifier.send(
+        Action::Key {
+            vk: 162,
+            scan: 29,
+            extended: false,
+            down: false,
+        },
+        d,
+        false,
+    )?;
+    stop_result?;
     assert!(matches!(receive()?, Notice::Finished(Ok(()))));
     assert!(!held()?);
     assert!(Window(id).is_visible());

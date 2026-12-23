@@ -83,6 +83,31 @@ fn config_file() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/dev/null"))
         .join("bacon-task/settings.json")
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_instance_guard() -> Result<File, String> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let path = config_file().with_file_name("instance.lock");
+    let parent = path.parent().ok_or("Invalid settings location")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    // SAFETY: the file descriptor remains valid and the lock is released on drop.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(if e.kind() == std::io::ErrorKind::WouldBlock {
+            "Bacon Task is already running. Close the other instance first.".into()
+        } else {
+            format!("Cannot lock Bacon Task instance: {e}")
+        });
+    }
+    Ok(file)
+}
+
 #[cfg(windows)]
 fn config_file() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")

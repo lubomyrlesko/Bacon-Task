@@ -15,16 +15,25 @@ pub enum Target {
     Main,
     Insert(bool),
     Replace(usize),
+    Recovery(usize, usize),
+}
+#[derive(Clone, Copy)]
+pub enum CaptureMode {
+    Image,
+    Text,
+    FullScreen,
 }
 pub enum Job {
     Save(Document),
     Open(Option<PathBuf>, Target),
     Settings(Config),
+    Capture(usize, Option<usize>, CaptureMode),
     Quit,
 }
 pub enum Reply {
     Opened(PathBuf, Document, Target),
     Saved(PathBuf),
+    Captured(usize, Option<usize>, crate::vision::Pattern, Option<String>),
     Cancelled,
     Failure(String),
     SettingsError(String),
@@ -83,6 +92,23 @@ fn file_job(window: Window, job: Job) -> Result<Reply, String> {
                 let doc = storage::load(&path)?;
                 return Ok(Reply::Opened(path, doc, target));
             }
+        }
+        Job::Capture(block, watcher, mode) => {
+            thread::sleep(std::time::Duration::from_secs(4));
+            let (pattern, preview) = match mode {
+                CaptureMode::Image => (crate::vision::capture()?, None),
+                CaptureMode::Text => {
+                    let pattern = crate::vision::capture_text()?;
+                    let recognized = crate::vision::read_text(pattern.rect)?;
+                    (pattern, Some(recognized))
+                }
+                CaptureMode::FullScreen => {
+                    let pattern = crate::vision::capture_full_text()?;
+                    let recognized = crate::vision::read_screen_text(pattern.rect)?;
+                    (pattern, Some(recognized))
+                }
+            };
+            return Ok(Reply::Captured(block, watcher, pattern, preview));
         }
         Job::Save(doc) => {
             if let Some(path) = native::file_dialog(window, true)? {

@@ -215,7 +215,7 @@ impl Input {
         if screen.width > 32768 || screen.height > 32768 {
             return Err("XTEST desktop exceeds coordinate range".into());
         }
-        for t in blocks.iter().filter_map(Block::track) {
+        for t in blocks.iter().flat_map(Block::tracks) {
             for e in &t.events {
                 match e.action {
                     Action::Key {

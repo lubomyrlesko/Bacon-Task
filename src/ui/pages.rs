@@ -506,7 +506,16 @@ impl App {
                     });
                 });
                 #[cfg(target_os = "linux")]
-                ui.weak("X11 • F12 requests emergency stop. Only open trusted files.");
+                {
+                    if self.shared_shortcuts {
+                        ui.colored_label(PEACH, "X11 shared shortcuts active");
+                        ui.weak(
+                            "The desktop or game may also receive these keys. Test F12 before playback.",
+                        );
+                    } else {
+                        ui.weak("X11 • F12 requests emergency stop. Only open trusted files.");
+                    }
+                }
                 #[cfg(windows)]
                 ui.weak("F12 is reserved by Windows. Emergency stop is active during a session.");
                 #[cfg(windows)]
@@ -516,10 +525,12 @@ impl App {
     pub(super) fn editor(&mut self, ui: &mut Ui) {
         self.heading(ui, EN.sequence);
         let mut job = None;
+        let mut capture = None;
         let mut save = false;
         let mut new = false;
         let Some(Document {
             name,
+            version,
             content: Content::Sequence { blocks },
             ..
         }) = &mut self.doc
@@ -565,11 +576,27 @@ impl App {
                 }
             });
         });
-        ui.weak("Blocks run in order. Cycles on the main screen repeat this entire sequence.");
+        ui.add_enabled_ui(blocks.len() < MAX_BLOCKS, |ui| {
+            if ui.button("+ Visual wait").clicked() {
+                *version = crate::sequence::VERSION;
+                blocks.push(Block::WaitImage {
+                    pattern: None,
+                    timeout: Delay {
+                        value: 10,
+                        unit: Unit::Minutes,
+                    },
+                    watchers: vec![],
+                });
+                self.dirty = true;
+            }
+        });
+        ui.weak(
+            "Blocks run in order. Capture an image, OCR region or entire monitor after 4 seconds.",
+        );
         let mut movement = None;
         let len = blocks.len();
         egui::ScrollArea::vertical()
-            .max_height(ui.max_rect().height() - 189.)
+            .max_height(ui.max_rect().height() - 220.)
             .show(ui, |ui| {
                 if blocks.is_empty() {
                     ui.add_space(34.);
@@ -590,6 +617,9 @@ impl App {
                                             let before = *duration;
                                             delay(ui, duration, 1);
                                             self.dirty |= before != *duration;
+                                        }
+                                        Block::WaitImage { .. } => {
+                                            ui.label("Visual wait");
                                         }
                                         Block::Play { name, .. } | Block::Repeat { name, .. } => {
                                             ui.add_sized(
@@ -636,6 +666,66 @@ impl App {
                                         }
                                     });
                                 });
+                                if let Block::WaitImage {
+                                    pattern,
+                                    timeout,
+                                    watchers,
+                                } = block
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Timeout");
+                                        let before = *timeout;
+                                        delay(ui, timeout, 1);
+                                        self.dirty |= before != *timeout;
+                                    });
+                                    let (mode, changed) = visual_condition(ui, pattern);
+                                    if let Some(text) = mode {
+                                        capture = Some((i, None, text));
+                                    }
+                                    self.dirty |= changed;
+                                    let mut remove = None;
+                                    for (j, w) in watchers.iter_mut().enumerate() {
+                                        ui.push_id(j, |ui| {
+                                            ui.separator();
+                                            ui.horizontal(|ui| {
+                                                ui.label(format!("Watcher {}", j + 1));
+                                                if ui
+                                                    .button(if w.recovery.is_some() {
+                                                        "Change macro"
+                                                    } else {
+                                                        "Choose macro"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    job = Some(Target::Recovery(i, j));
+                                                }
+                                                if ui.button("×").clicked() {
+                                                    remove = Some(j);
+                                                }
+                                            });
+                                            let (mode, changed) =
+                                                visual_condition(ui, &mut w.pattern);
+                                            if let Some(text) = mode {
+                                                capture = Some((i, Some(j), text));
+                                            }
+                                            self.dirty |= changed;
+                                        });
+                                    }
+                                    if let Some(j) = remove {
+                                        watchers.remove(j);
+                                        self.dirty = true;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            watchers.len() < 4,
+                                            egui::Button::new("+ Watcher"),
+                                        )
+                                        .clicked()
+                                    {
+                                        watchers.push(crate::sequence::Watcher::default());
+                                        self.dirty = true;
+                                    }
+                                }
                             });
                     });
                 }
@@ -648,7 +738,9 @@ impl App {
             }
             self.dirty = true;
         }
-        if let Some(target) = job {
+        if let Some((block, watcher, text)) = capture {
+            self.file(Job::Capture(block, watcher, text));
+        } else if let Some(target) = job {
             self.file(Job::Open(None, target))
         }
         if new {
@@ -715,6 +807,49 @@ impl App {
             self.pending = None
         }
     }
+}
+/// Return the requested capture mode and whether the text was edited.
+fn visual_condition(
+    ui: &mut Ui,
+    pattern: &mut Option<crate::vision::Pattern>,
+) -> (Option<CaptureMode>, bool) {
+    let mut capture = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(match pattern.as_ref() {
+            Some(p) if p.full_screen => "Full screen OCR set",
+            Some(p) if p.text.is_some() => "OCR area set",
+            Some(_) => "Image captured",
+            None => "No condition",
+        });
+        if ui.button("Image • 4s").clicked() {
+            capture = Some(CaptureMode::Image);
+        }
+        if ui.button("Text • 4s").clicked() {
+            capture = Some(CaptureMode::Text);
+        }
+        if ui.button("Full screen OCR • 4s").clicked() {
+            capture = Some(CaptureMode::FullScreen);
+        }
+    });
+    let mut changed = false;
+    let full_screen = pattern.as_ref().is_some_and(|p| p.full_screen);
+    if let Some(text) = pattern.as_mut().and_then(|p| p.text.as_mut()) {
+        changed = ui
+            .add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("Expected text, e.g. LEVEL UP")
+                    .char_limit(128),
+            )
+            .changed();
+        if full_screen {
+            ui.weak("OCR: entire monitor under the cursor. Scans about every 3 seconds. Requires Tesseract (English).");
+        } else {
+            ui.weak("OCR: 640 × 160 px centered on the cursor. Requires Tesseract (English).");
+        }
+    } else {
+        ui.weak("Image: 96 × 64 px centered on the cursor.");
+    }
+    (capture, changed)
 }
 fn goal(p: &Progress) -> String {
     p.total.map_or_else(|| "∞".into(), |n| n.to_string())

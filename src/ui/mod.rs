@@ -13,7 +13,7 @@ use crate::{
     sequence::{Block, Content, Document, MAX_BLOCKS, MAX_EVENTS},
 };
 use eframe::egui::{self, ViewportCommand as View};
-use files::{Files, Job, Reply, Target};
+use files::{CaptureMode, Files, Job, Reply, Target};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -64,6 +64,8 @@ pub struct App {
     page: Page,
     draft_keys: [u8; 4],
     binding: bool,
+    #[cfg(target_os = "linux")]
+    shared_shortcuts: bool,
     error: Option<String>,
     pending: Option<Pending>,
     exit: bool,
@@ -109,6 +111,8 @@ impl App {
             last: Progress::default(),
             page: Page::Main,
             binding: false,
+            #[cfg(target_os = "linux")]
+            shared_shortcuts: false,
             error,
             pending: None,
             exit: false,
@@ -177,12 +181,26 @@ impl App {
                 if let Some(doc) = &self.doc
                     && doc.ready()
                 {
+                    if let Err(e) = doc.validate() {
+                        self.error = Some(e);
+                        return;
+                    }
                     let (desktop, monitors) = native::layout();
                     let mismatch = doc
                         .blocks()
                         .iter()
-                        .filter_map(Block::track)
+                        .flat_map(Block::tracks)
                         .any(|t| t.desktop != desktop || t.monitors != monitors);
+                    if mismatch
+                        && doc
+                            .blocks()
+                            .iter()
+                            .any(|b| matches!(b, Block::WaitImage { .. }))
+                    {
+                        self.error =
+                            Some("Visual waits require the original monitor layout.".into());
+                        return;
+                    }
                     if mismatch {
                         self.ask(Pending::Layout, ctx)
                     } else {
@@ -278,6 +296,17 @@ impl App {
         else {
             return Err("No sequence selected.".into());
         };
+        if let Target::Recovery(block, watcher) = target {
+            let Some(Block::WaitImage { watchers, .. }) = blocks.get_mut(block) else {
+                return Err("Visual wait no longer exists.".into());
+            };
+            let Some(w) = watchers.get_mut(watcher) else {
+                return Err("Watcher no longer exists.".into());
+            };
+            w.recovery = Some(track);
+            self.dirty = true;
+            return Ok(());
+        }
         let existing: usize = blocks
             .iter()
             .filter_map(Block::track)
@@ -353,6 +382,8 @@ impl App {
                         Err(e) => self.error = Some(e),
                     }
                 }
+                #[cfg(target_os = "linux")]
+                Notice::SharedShortcuts(shared) => self.shared_shortcuts = shared,
                 Notice::Error(e) => self.error = Some(e),
             }
         }
@@ -365,6 +396,45 @@ impl App {
                     Ok(()) => self.cfg.touch(path),
                     Err(e) => self.error = Some(e),
                 },
+                Reply::Captured(block, watcher, mut pattern, preview) => {
+                    if let Some(Document {
+                        content: Content::Sequence { blocks },
+                        version,
+                        ..
+                    }) = &mut self.doc
+                        && let Some(Block::WaitImage {
+                            pattern: target,
+                            watchers,
+                            ..
+                        }) = blocks.get_mut(block)
+                    {
+                        let slot = if let Some(index) = watcher {
+                            watchers.get_mut(index).map(|w| &mut w.pattern)
+                        } else {
+                            Some(target)
+                        };
+                        if let Some(slot) = slot {
+                            if let Some(text) = &mut pattern.text {
+                                *version = crate::sequence::VERSION;
+                                if let Some(old_text) = slot.as_ref().and_then(|p| p.text.as_ref())
+                                {
+                                    text.clone_from(old_text);
+                                }
+                            }
+                            *slot = Some(pattern);
+                            self.dirty = true;
+                            if let Some(preview) = preview {
+                                let preview =
+                                    preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                                self.error = Some(if preview.is_empty() {
+                                    "OCR found no text now; enter the expected text and test when visible.".into()
+                                } else {
+                                    format!("OCR read: {preview}")
+                                });
+                            }
+                        }
+                    }
+                }
                 Reply::Saved(path) => {
                     self.cfg.touch(path);
                     self.dirty = false;
