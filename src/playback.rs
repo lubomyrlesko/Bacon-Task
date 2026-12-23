@@ -1,6 +1,7 @@
 use crate::{
     config::Options,
-    sequence::{Action, Block, Cycle, Screen, Step, Track},
+    sequence::{Action, Block, Cycle, Delay, Screen, Step, Track, Watcher},
+    vision::Pattern,
 };
 use std::{
     sync::{Condvar, Mutex, MutexGuard},
@@ -136,6 +137,10 @@ impl Control {
 
 pub trait Output {
     fn send(&mut self, action: Action, desktop: Screen, cleanup: bool) -> Result<(), String>;
+
+    fn image(&mut self, rect: Screen) -> Result<Vec<u8>, String> {
+        crate::vision::sample(rect)
+    }
 }
 
 fn same(a: Action, b: Action) -> bool {
@@ -230,11 +235,87 @@ fn play_track<O: Output>(
             return Ok(false);
         }
         keys.emit(event.action)?;
-        control.lock().progress.fraction = (offset + i as u64 + 1) as f32 / total as f32;
+        if total != 0 {
+            control.lock().progress.fraction = (offset + i as u64 + 1) as f32 / total as f32;
+        }
     }
     keys.clear()?;
     // Even a manually authored zero-duration infinite loop must yield the CPU.
     Ok(control.wait(start + Duration::from_millis(1)))
+}
+
+/// Poll only during a visual wait, using the existing interruptible clock.
+fn wait_image<O: Output>(
+    out: &mut O,
+    control: &Control,
+    target: &Pattern,
+    timeout: Delay,
+    watchers: &[Watcher],
+    speed: f32,
+) -> Result<bool, String> {
+    let end = control.lock().elapsed() + Duration::from_secs(timeout.seconds());
+    let mut retries = vec![0_u8; watchers.len()];
+    let mut target_seen = false;
+    loop {
+        if !control.wait(Duration::ZERO) {
+            return Ok(false);
+        }
+        let now = {
+            let mut c = control.lock();
+            c.progress.state = State::Waiting;
+            c.progress.name = "Waiting for image".into();
+            c.wait_until = end;
+            c.elapsed()
+        };
+        if now >= end {
+            return Err("Image wait timed out; playback stopped.".into());
+        }
+        let mut recovered = false;
+        for (i, watcher) in watchers.iter().enumerate() {
+            let pattern = watcher.pattern.as_ref().ok_or("Missing watcher image.")?;
+            if !pattern.matches(&out.image(pattern.rect)?) {
+                continue;
+            }
+            // Require a second match; a transient frame must not trigger clicks.
+            if !control.wait(now + Duration::from_millis(300)) {
+                return Ok(false);
+            }
+            if control.lock().elapsed() >= end {
+                return Err("Image wait timed out; playback stopped.".into());
+            }
+            if !pattern.matches(&out.image(pattern.rect)?) {
+                continue;
+            }
+            if retries[i] >= 3 {
+                return Err("Watcher retry limit reached; playback stopped.".into());
+            }
+            retries[i] += 1;
+            let track = watcher.recovery.as_ref().ok_or("Missing recovery macro.")?;
+            {
+                let mut c = control.lock();
+                c.progress.name = "Watcher recovery".into();
+                c.progress.state = State::Playing;
+            }
+            if !play_track(out, control, track, speed, 0, 0)? {
+                return Ok(false);
+            }
+            target_seen = false;
+            recovered = true;
+            break;
+        }
+        if !recovered {
+            let seen = target.matches(&out.image(target.rect)?);
+            if seen && target_seen {
+                control.lock().progress.state = State::Playing;
+                return Ok(true);
+            }
+            target_seen = seen;
+        }
+        let next = (control.lock().elapsed() + Duration::from_secs(1)).min(end);
+        if !control.wait(next) {
+            return Ok(false);
+        }
+    }
 }
 
 fn scaled_duration(us: u128, speed: f32) -> Duration {
@@ -260,6 +341,11 @@ pub fn run<O: Output>(
             match step {
                 Step::Wait(seconds) => {
                     if !control.gap(seconds) {
+                        return Ok(());
+                    }
+                }
+                Step::WaitImage(pattern, timeout, watchers) => {
+                    if !wait_image(out, control, pattern, timeout, watchers, options.speed)? {
                         return Ok(());
                     }
                 }
@@ -303,4 +389,29 @@ fn all_speeds_scale_deadlines_without_rounding_each_event() {
         assert_eq!(scaled_duration(1_500_000, speed), Duration::from_millis(ms));
     }
     assert_eq!(scaled_duration(1, 1.5), Duration::from_nanos(666));
+}
+
+#[test]
+fn wait_image_matches_and_respects_emergency_stop() {
+    struct Fake(Vec<u8>);
+    impl Output for Fake {
+        fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {
+            panic!("Visual wait must not inject input without a watcher.")
+        }
+        fn image(&mut self, _: Screen) -> Result<Vec<u8>, String> {
+            Ok(self.0.clone())
+        }
+    }
+    let mut rgb = vec![40; 96 / 4 * (64 / 4) * 3];
+    let len = rgb.len();
+    rgb[len / 2..].fill(220);
+    let pattern = Pattern {
+        rect: Screen { x: 0, y: 0, width: 96, height: 64 },
+        rgb: rgb.clone(),
+    };
+    let timeout = Delay { value: 3, unit: crate::sequence::Unit::Seconds };
+    let c = Control::new(Options::default(), "test".into());
+    assert!(wait_image(&mut Fake(rgb.clone()), &c, &pattern, timeout, &[], 1.0).unwrap());
+    c.stop();
+    assert!(!wait_image(&mut Fake(rgb), &c, &pattern, timeout, &[], 1.0).unwrap());
 }

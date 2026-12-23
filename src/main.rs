@@ -13,6 +13,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod vision;
 use eframe::egui;
 fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]

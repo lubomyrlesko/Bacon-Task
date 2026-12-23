@@ -516,10 +516,12 @@ impl App {
     pub(super) fn editor(&mut self, ui: &mut Ui) {
         self.heading(ui, EN.sequence);
         let mut job = None;
+        let mut capture = None;
         let mut save = false;
         let mut new = false;
         let Some(Document {
             name,
+            version,
             content: Content::Sequence { blocks },
             ..
         }) = &mut self.doc
@@ -565,11 +567,22 @@ impl App {
                 }
             });
         });
-        ui.weak("Blocks run in order. Cycles on the main screen repeat this entire sequence.");
+        ui.add_enabled_ui(blocks.len() < MAX_BLOCKS, |ui| {
+            if ui.button("+ Wait for image").clicked() {
+                *version = crate::sequence::VERSION;
+                blocks.push(Block::WaitImage {
+                    pattern: None,
+                    timeout: Delay { value: 10, unit: Unit::Minutes },
+                    watchers: vec![],
+                });
+                self.dirty = true;
+            }
+        });
+        ui.weak("Blocks run in order. Capture images by hovering over the target after a 4-second delay.");
         let mut movement = None;
         let len = blocks.len();
         egui::ScrollArea::vertical()
-            .max_height(ui.max_rect().height() - 189.)
+            .max_height(ui.max_rect().height() - 220.)
             .show(ui, |ui| {
                 if blocks.is_empty() {
                     ui.add_space(34.);
@@ -590,6 +603,9 @@ impl App {
                                             let before = *duration;
                                             delay(ui, duration, 1);
                                             self.dirty |= before != *duration;
+                                        }
+                                        Block::WaitImage { .. } => {
+                                            ui.label("Wait for image");
                                         }
                                         Block::Play { name, .. } | Block::Repeat { name, .. } => {
                                             ui.add_sized(
@@ -636,6 +652,42 @@ impl App {
                                         }
                                     });
                                 });
+                                if let Block::WaitImage { pattern, timeout, watchers } = block {
+                                    ui.horizontal(|ui| {
+                                        ui.label(if pattern.is_some() { "Image captured" } else { "No image" });
+                                        if ui.button("Capture in 4s").clicked() {
+                                            capture = Some((i, None));
+                                        }
+                                        ui.label("Timeout");
+                                        let before = *timeout;
+                                        delay(ui, timeout, 1);
+                                        self.dirty |= before != *timeout;
+                                    });
+                                    ui.weak("Hover the target image at its center. Use a distinctive 96 × 64 px area.");
+                                    let mut remove = None;
+                                    for (j, w) in watchers.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!("Watcher {}", j + 1));
+                                            if ui.button(if w.pattern.is_some() { "Recapture" } else { "Capture" }).clicked() {
+                                                capture = Some((i, Some(j)));
+                                            }
+                                            if ui.button(if w.recovery.is_some() { "Change macro" } else { "Choose macro" }).clicked() {
+                                                job = Some(Target::Recovery(i, j));
+                                            }
+                                            if ui.button("×").clicked() {
+                                                remove = Some(j);
+                                            }
+                                        });
+                                    }
+                                    if let Some(j) = remove {
+                                        watchers.remove(j);
+                                        self.dirty = true;
+                                    }
+                                    if ui.add_enabled(watchers.len() < 4, egui::Button::new("+ Watcher")).clicked() {
+                                        watchers.push(crate::sequence::Watcher::default());
+                                        self.dirty = true;
+                                    }
+                                }
                             });
                     });
                 }
@@ -648,7 +700,9 @@ impl App {
             }
             self.dirty = true;
         }
-        if let Some(target) = job {
+        if let Some((block, watcher)) = capture {
+            self.file(Job::Capture(block, watcher));
+        } else if let Some(target) = job {
             self.file(Job::Open(None, target))
         }
         if new {

@@ -15,16 +15,19 @@ pub enum Target {
     Main,
     Insert(bool),
     Replace(usize),
+    Recovery(usize, usize),
 }
 pub enum Job {
     Save(Document),
     Open(Option<PathBuf>, Target),
     Settings(Config),
+    Capture(usize, Option<usize>),
     Quit,
 }
 pub enum Reply {
     Opened(PathBuf, Document, Target),
     Saved(PathBuf),
+    Captured(usize, Option<usize>, crate::vision::Pattern),
     Cancelled,
     Failure(String),
     SettingsError(String),
@@ -83,6 +86,10 @@ fn file_job(window: Window, job: Job) -> Result<Reply, String> {
                 let doc = storage::load(&path)?;
                 return Ok(Reply::Opened(path, doc, target));
             }
+        }
+        Job::Capture(block, watcher) => {
+            thread::sleep(std::time::Duration::from_secs(4));
+            return Ok(Reply::Captured(block, watcher, crate::vision::capture()?));
         }
         Job::Save(doc) => {
             if let Some(path) = native::file_dialog(window, true)? {

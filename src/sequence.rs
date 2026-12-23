@@ -1,8 +1,9 @@
+use crate::vision::Pattern;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_EVENTS: usize = 1_000_000;
 pub const MAX_BLOCKS: usize = 1024;
 pub const MAX_REPEAT: u32 = 999_999;
@@ -137,6 +138,13 @@ impl Delay {
             }
     }
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watcher {
+    pub pattern: Option<Pattern>,
+    pub recovery: Option<Arc<Track>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Block {
@@ -146,6 +154,11 @@ pub enum Block {
     },
     Wait {
         duration: Delay,
+    },
+    WaitImage {
+        pattern: Option<Pattern>,
+        timeout: Delay,
+        watchers: Vec<Watcher>,
     },
     Repeat {
         name: String,
@@ -160,6 +173,13 @@ impl Block {
             Self::Play { track, .. } | Self::Repeat { track, .. } => Some(track),
             _ => None,
         }
+    }
+    pub fn tracks(&self) -> impl Iterator<Item = &Arc<Track>> {
+        let watchers = match self {
+            Self::WaitImage { watchers, .. } => watchers.as_slice(),
+            _ => &[],
+        };
+        self.track().into_iter().chain(watchers.iter().filter_map(|w| w.recovery.as_ref()))
     }
     pub fn count(&self) -> u32 {
         match self {
@@ -176,6 +196,22 @@ impl Block {
                 check_track(track)
             }
             Self::Wait { duration } if (1..=MAX_REPEAT).contains(&duration.value) => Ok(0),
+            Self::WaitImage { pattern, timeout, watchers } => {
+                if !pattern.as_ref().is_some_and(Pattern::valid)
+                    || !(1..=86400).contains(&timeout.seconds())
+                    || watchers.len() > 4
+                {
+                    return Err("Capture a valid image and set a timeout up to 24 hours.".into());
+                }
+                let mut total = 0;
+                for watcher in watchers {
+                    if !watcher.pattern.as_ref().is_some_and(Pattern::valid) {
+                        return Err("Capture an image for every watcher.".into());
+                    }
+                    total += check_track(watcher.recovery.as_ref().ok_or("Choose a recovery macro.")?)?;
+                }
+                Ok(total)
+            }
             _ => Err("Invalid wait duration.".into()),
         }
     }
@@ -190,6 +226,7 @@ pub struct Cycle<'a> {
 
 pub enum Step<'a> {
     Wait(u64),
+    WaitImage(&'a Pattern, Delay, &'a [Watcher]),
     Play(&'a str, &'a Track),
 }
 
@@ -201,6 +238,11 @@ impl<'a> Cycle<'a> {
                 block.track().map_or(0, |t| t.events.len() as u64) * u64::from(block.count())
             })
             .sum();
+        for block in blocks {
+            if matches!(block, Block::WaitImage { .. }) {
+                block.validate()?;
+            }
+        }
         if event_count == 0 {
             return Err("Add a macro before playing.".into());
         }
@@ -214,6 +256,7 @@ impl<'a> Cycle<'a> {
         self.blocks.iter().flat_map(|block| {
             (0..block.count()).map(move |_| match block {
                 Block::Wait { duration } => Step::Wait(duration.seconds()),
+                Block::WaitImage { pattern, timeout, watchers } => Step::WaitImage(pattern.as_ref().expect("validated template"), *timeout, watchers),
                 Block::Play { name, track } | Block::Repeat { name, track, .. } => {
                     Step::Play(name, track)
                 }
@@ -307,7 +350,7 @@ impl Document {
         valid_name(&self.name) && (1..=MAX_EVENTS).contains(&self.events())
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != VERSION {
+        if !matches!(self.version, 1 | VERSION) {
             return Err(format!(
                 "Unsupported file version {}. Expected {VERSION}.",
                 self.version
@@ -326,6 +369,9 @@ impl Document {
                 }
                 let mut total = 0;
                 for block in blocks {
+                    if self.version == 1 && matches!(block, Block::WaitImage { .. }) {
+                        return Err("Visual waits require document version 2.".into());
+                    }
                     total += block.validate()?;
                 }
                 if !(1..=MAX_EVENTS).contains(&total) {

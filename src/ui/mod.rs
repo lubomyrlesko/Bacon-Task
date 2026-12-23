@@ -177,12 +177,20 @@ impl App {
                 if let Some(doc) = &self.doc
                     && doc.ready()
                 {
+                    if let Err(e) = doc.validate() {
+                        self.error = Some(e);
+                        return;
+                    }
                     let (desktop, monitors) = native::layout();
                     let mismatch = doc
                         .blocks()
                         .iter()
-                        .filter_map(Block::track)
+                        .flat_map(Block::tracks)
                         .any(|t| t.desktop != desktop || t.monitors != monitors);
+                    if mismatch && doc.blocks().iter().any(|b| matches!(b, Block::WaitImage { .. })) {
+                        self.error = Some("Visual waits require the original monitor layout.".into());
+                        return;
+                    }
                     if mismatch {
                         self.ask(Pending::Layout, ctx)
                     } else {
@@ -278,6 +286,17 @@ impl App {
         else {
             return Err("No sequence selected.".into());
         };
+        if let Target::Recovery(block, watcher) = target {
+            let Some(Block::WaitImage { watchers, .. }) = blocks.get_mut(block) else {
+                return Err("Visual wait no longer exists.".into());
+            };
+            let Some(w) = watchers.get_mut(watcher) else {
+                return Err("Watcher no longer exists.".into());
+            };
+            w.recovery = Some(track);
+            self.dirty = true;
+            return Ok(());
+        }
         let existing: usize = blocks
             .iter()
             .filter_map(Block::track)
@@ -365,6 +384,24 @@ impl App {
                     Ok(()) => self.cfg.touch(path),
                     Err(e) => self.error = Some(e),
                 },
+                Reply::Captured(block, watcher, pattern) => {
+                    if let Some(Document {
+                        content: Content::Sequence { blocks },
+                        ..
+                    }) = &mut self.doc
+                        && let Some(Block::WaitImage { pattern: target, watchers, .. }) = blocks.get_mut(block)
+                    {
+                        if let Some(index) = watcher {
+                            if let Some(w) = watchers.get_mut(index) {
+                                w.pattern = Some(pattern);
+                                self.dirty = true;
+                            }
+                        } else {
+                            *target = Some(pattern);
+                            self.dirty = true;
+                        }
+                    }
+                }
                 Reply::Saved(path) => {
                     self.cfg.touch(path);
                     self.dirty = false;
