@@ -16,6 +16,10 @@ done
 "$1" &
 pid=$!
 window=$(timeout 15 xdotool search --sync --onlyvisible --name '^Bacon Task$' | head -1)
+for i in {1..50}; do
+    if xprop -id "$window" _NET_WM_STATE | grep -q _NET_WM_STATE_ABOVE; then break; fi
+    sleep .1
+done
 xprop -id "$window" _NET_WM_STATE _NET_WM_WINDOW_OPACITY
 xprop -id "$window" _NET_WM_STATE | grep -q _NET_WM_STATE_ABOVE
 xprop -id "$window" _NET_WM_WINDOW_OPACITY | grep -q CARDINAL

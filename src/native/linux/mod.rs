@@ -117,9 +117,9 @@ impl Window {
         if let Ok((c, r)) = connect()
             && let Ok((_, ms)) = screens(&c, r)
             && ms.iter().any(|m| m.contains(x, y))
+            && let Ok(cookie) = c.configure_window(self.0, &ConfigureWindowAux::new().x(x).y(y))
         {
-            let _ = c.configure_window(self.0, &ConfigureWindowAux::new().x(x).y(y));
-            let _ = c.flush();
+            let _ = cookie.check();
         }
     }
     pub fn is_visible(self) -> bool {
@@ -130,9 +130,11 @@ impl Window {
             .unwrap_or(false)
     }
     pub fn show_from_tray(self) {
-        if let Ok((c, _)) = connect() {
-            let _ = c.map_window(self.0);
-            let _ = c.flush();
+        // Wait for the server before dropping this short-lived connection.
+        if let Ok((c, _)) = connect()
+            && let Ok(cookie) = c.map_window(self.0)
+        {
+            let _ = cookie.check();
         }
     }
     pub fn appearance(self, pin: bool, opacity: u8) -> Result<(), String> {
