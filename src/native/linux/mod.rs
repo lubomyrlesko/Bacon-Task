@@ -113,15 +113,6 @@ pub fn layout() -> (Screen, Vec<Screen>) {
 #[derive(Clone, Copy)]
 pub struct Window(pub u32);
 impl Window {
-    pub fn position(self) -> Option<[i32; 2]> {
-        let (c, r) = connect().ok()?;
-        let p = c
-            .translate_coordinates(self.0, r, 0, 0)
-            .ok()?
-            .reply()
-            .ok()?;
-        Some([p.dst_x.into(), p.dst_y.into()])
-    }
     pub fn restore_position(self, [x, y]: [i32; 2]) {
         if let Ok((c, r)) = connect()
             && let Ok((_, ms)) = screens(&c, r)

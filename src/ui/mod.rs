@@ -376,8 +376,20 @@ impl App {
     }
     fn preferences(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        #[cfg(windows)]
+        let position = self.window.position();
+        #[cfg(target_os = "linux")]
+        let position = ctx.input(|i| {
+            i.viewport().outer_rect.map(|r| {
+                let scale = i.viewport().native_pixels_per_point.unwrap_or(1.0);
+                [
+                    (r.left() * scale).round() as i32,
+                    (r.top() * scale).round() as i32,
+                ]
+            })
+        });
         if self.resize_at.is_none_or(|t| now >= t)
-            && let Some(p) = self.window.position()
+            && let Some(p) = position
         {
             self.cfg.position = Some(p);
             if !self.cfg.compact

@@ -23,6 +23,7 @@ pub fn validate(keys: [u8; 4]) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(any(windows, test))]
 pub fn action(keys: [u8; 4], vk: u32) -> Option<Command> {
     keys.iter()
         .position(|&key| virtual_key(key) == vk)

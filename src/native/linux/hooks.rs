@@ -169,13 +169,22 @@ impl Bindings {
 struct Capture {
     c: RustConnection,
     root: u32,
+    frame: u32,
     rec: Recorder,
     count: Arc<AtomicUsize>,
 }
 impl Capture {
-    fn start(count: Arc<AtomicUsize>) -> ResultX<Self> {
+    fn start(count: Arc<AtomicUsize>, win: Window) -> ResultX<Self> {
         let (c, root) = connect()?;
         let (desktop, monitors) = screens(&c, root)?;
+        let mut frame = win.0;
+        while frame != root {
+            let parent = c.query_tree(frame)?.reply()?.parent;
+            if parent == root {
+                break;
+            }
+            frame = parent;
+        }
         c.xinput_xi_query_version(2, 1)?.reply()?;
         let mask = xinput::XIEventMask::RAW_KEY_PRESS
             | xinput::XIEventMask::RAW_KEY_RELEASE
@@ -193,6 +202,7 @@ impl Capture {
         Ok(Self {
             c,
             root,
+            frame,
             rec: Recorder::new(desktop, monitors),
             count,
         })
@@ -230,23 +240,22 @@ impl Capture {
                 if !self.rec.track.desktop.contains(x, y) {
                     return Err("Desktop changed while recording".into());
                 }
-                if n != 0 || !self.rec.dragging() {
-                    for id in std::iter::once(win.0).chain(tray.map(|t| t.0)) {
-                        let t = self
-                            .c
-                            .translate_coordinates(self.root, id, p.root_x, p.root_y)?
-                            .reply()?;
-                        if t.dst_x >= 0 && t.dst_y >= 0 {
-                            let g = self.c.get_geometry(id)?.reply()?;
-                            if (t.dst_x as u16) < g.width
-                                && (t.dst_y as u16) < g.height
-                                && self.c.get_window_attributes(id)?.reply()?.map_state
-                                    == MapState::VIEWABLE
-                                && (n == 0 || down || !self.rec.dragging())
-                            {
-                                return Ok(());
-                            }
-                        }
+                if (p.child == self.frame || p.child == win.0)
+                    && (n == 0 || down || !self.rec.dragging())
+                {
+                    return Ok(());
+                }
+                if n != 0
+                    && down
+                    && let Some(t) = tray
+                {
+                    let pos = self
+                        .c
+                        .translate_coordinates(self.root, t.0, p.root_x, p.root_y)?
+                        .reply()?;
+                    let g = self.c.get_geometry(t.0)?.reply()?;
+                    if (pos.dst_x as u16) < g.width && (pos.dst_y as u16) < g.height {
+                        return Ok(());
                     }
                 }
                 let Some(action) = pointer(n, down, x, y) else {
@@ -382,12 +391,6 @@ fn pump(
                 _ => {}
             }
         }
-        if worker
-            .as_ref()
-            .is_some_and(|w| w.handle.as_ref().is_some_and(JoinHandle::is_finished))
-        {
-            post(Notice::Finished(worker.take().unwrap().join()))
-        }
         for req in rx.try_iter() {
             match req {
                 Request::Quit => return Ok(()),
@@ -422,11 +425,24 @@ fn pump(
                             .into(),
                     )))
                 }
-                Request::Record(n) => match Capture::start(n) {
+                Request::Record(n) => match Capture::start(n, win) {
                     Ok(session) => cap = Some(session),
                     Err(e) => post(Notice::Finished(Err(e.to_string()))),
                 },
                 Request::Play(blocks, opts, ctrl, hide) => {
+                    // A game or dialog may already own the keyboard despite passive grabs.
+                    if c.grab_keyboard(false, r, 0u32, GrabMode::ASYNC, GrabMode::ASYNC)?
+                        .reply()?
+                        .status
+                        != GrabStatus::SUCCESS
+                    {
+                        post(Notice::Finished(Err(
+                            "Keyboard is grabbed by another application. F12 unavailable.".into(),
+                        )));
+                        continue;
+                    }
+                    c.ungrab_keyboard(0u32)?.check()?;
+                    bindings.held.clear();
                     let mut out = match Input::prepare(map.clone(), &bindings.codes, &blocks) {
                         Ok(out) => out,
                         Err(e) => {
@@ -518,7 +534,7 @@ fn x11_integration() -> ResultX<()> {
             .bind(&other, root, &map, [8, 9, 10, 12])
             .is_err()
     );
-    let mut cap = Capture::start(Arc::new(AtomicUsize::new(0)))?;
+    let mut cap = Capture::start(Arc::new(AtomicUsize::new(0)), Window(r))?;
     let mut out = Input::prepare(map.clone(), &b.codes, &[])?;
     let desktop = screens(&c, r)?.0;
     out.send(Action::Move { x: 51, y: 72 }, desktop, false)?;

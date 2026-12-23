@@ -67,10 +67,10 @@ impl Tray {
                     + u32::from(x) * icon.width / u32::from(side)) as usize
                     * 4;
                 let a = &icon.rgba[i..i + 4];
-                pixels.extend_from_slice(if a[3] < 128 {
-                    &[39, 29, 38, 0]
+                pixels.extend_from_slice(&if a[3] < 128 {
+                    [39, 29, 38, 0]
                 } else {
-                    &[a[2], a[1], a[0], 0]
+                    [a[2], a[1], a[0], 0]
                 });
             }
         }
