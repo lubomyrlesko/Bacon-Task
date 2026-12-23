@@ -54,6 +54,7 @@ pub struct Service {
     tx: Sender<Request>,
     pub rx: Receiver<Notice>,
     wake: UnixStream,
+    failure: Sender<Notice>,
     thread: Option<JoinHandle<()>>,
 }
 impl Service {
@@ -65,6 +66,7 @@ impl Service {
     ) -> Result<Self, String> {
         let (tx, requests) = mpsc::channel();
         let (notify, rx) = mpsc::channel();
+        let failure = notify.clone();
         let (wake, reader) = UnixStream::pair().map_err(|e| e.to_string())?;
         let writer = wake.try_clone().map_err(|e| e.to_string())?;
         let thread = thread::Builder::new()
@@ -87,11 +89,20 @@ impl Service {
             tx,
             rx,
             wake,
+            failure,
             thread: Some(thread),
         })
     }
     pub fn send(&self, r: Request) {
-        if self.tx.send(r).is_ok() {
+        if let Err(mpsc::SendError(r)) = self.tx.send(r) {
+            let error = "X11 control thread stopped. Restart Bacon Task.".to_owned();
+            let notice = match r {
+                Request::Bind(_) => Notice::Bound(Err(error)),
+                Request::Quit | Request::Tray(_) => return,
+                _ => Notice::Finished(Err(error)),
+            };
+            let _ = self.failure.send(notice);
+        } else {
             let _ = (&self.wake).write_all(&[1]);
         }
     }
@@ -598,7 +609,11 @@ fn x11_integration_service() -> ResultX<()> {
     let service = Service::start(Window(id), keys, false, Default::default())?;
     let receive = || service.rx.recv_timeout(Duration::from_secs(3));
     service.send(Request::Bind(keys));
-    assert!(matches!(receive()?, Notice::Bound(Ok(()))));
+    match receive()? {
+        Notice::Bound(Ok(())) => {}
+        Notice::Bound(Err(e)) | Notice::Finished(Err(e)) | Notice::Error(e) => return Err(e.into()),
+        _ => panic!("unexpected startup notice"),
+    }
     let (d, monitors) = screens(&c, r)?;
     let mut out = Input::prepare(Keys::read(&c)?, &[], &[])?;
     let mut key = |vk, scan| -> ResultX<()> {
