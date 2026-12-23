@@ -4,11 +4,11 @@
 <h1 align="center">Bacon Task</h1>
 <p align="center"><strong>Record. Replay. Repeat.</strong></p>
 
-Bacon Task records mouse and keyboard actions on Windows and replays them at their original rhythm or a speed you choose. Compose several recordings into a sequence, pin the controls above another app, or hide the window during playback to leave click targets clear.
+Bacon Task records mouse and keyboard actions on Windows and [Linux X11 (test builds)](docs/linux.md) and replays them at their original rhythm or a speed you choose. Compose several recordings into a sequence, pin the controls above another app, or hide the window during playback to leave click targets clear.
 
-**Recordings can include passwords and other sensitive keystrokes.** During an active recording, Bacon Task also accepts input from on-screen keyboards and other applications. Stop recording before entering sensitive information. Check the target window before playing anything, and only play files you trust. A macro can click buttons, type and run shortcuts with your current Windows permissions.
+**Recordings can include passwords and other sensitive keystrokes.** During an active recording, Bacon Task also accepts input from on-screen keyboards and other applications. Stop recording before entering sensitive information. Check the target window before playing anything, and only play files you trust. A macro can click buttons, type and run shortcuts with your current user permissions.
 
-## Run the portable build
+## Run the Windows portable build
 
 1. Download `BaconTask.exe` from [GitHub Releases](https://github.com/lubomyrlesko/Bacon-Task/releases) to a local folder on Windows 10 or 11 x64.
 2. Run it as a regular user. The app needs a working OpenGL graphics driver. No installer, sign-in or network connection is required to run it.
