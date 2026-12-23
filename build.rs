@@ -1,6 +1,9 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     for name in ["BaconTask.ico", "BaconTask.rc", "BaconTask.manifest"] {
         println!("cargo:rerun-if-changed=assets/{name}");
     }
