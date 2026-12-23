@@ -474,7 +474,11 @@ fn rejects_missing_or_different_image() {
 #[test]
 #[ignore = "isolated Xvfb only"]
 fn x11_integration_full_screen_capture() -> Result<(), String> {
-    let rect = crate::native::layout().1.into_iter().next().ok_or("No monitor")?;
+    let rect = crate::native::layout()
+        .1
+        .into_iter()
+        .next()
+        .ok_or("No monitor")?;
     let rgb = capture_rgb(rect)?;
     assert_eq!(rgb.len(), rect.width as usize * rect.height as usize * 3);
     Ok(())

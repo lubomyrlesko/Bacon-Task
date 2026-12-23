@@ -590,7 +590,9 @@ impl App {
                 self.dirty = true;
             }
         });
-        ui.weak("Blocks run in order. Capture an image, OCR region or entire monitor after 4 seconds.");
+        ui.weak(
+            "Blocks run in order. Capture an image, OCR region or entire monitor after 4 seconds.",
+        );
         let mut movement = None;
         let len = blocks.len();
         egui::ScrollArea::vertical()

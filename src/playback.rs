@@ -289,7 +289,9 @@ fn wait_image<O: Output>(
     let mut target_seen = false;
     let mut full_candidate = None;
     let poll_interval = if target.full_screen
-        || watchers.iter().any(|w| w.pattern.as_ref().is_some_and(|p| p.full_screen))
+        || watchers
+            .iter()
+            .any(|w| w.pattern.as_ref().is_some_and(|p| p.full_screen))
     {
         Duration::from_secs(3)
     } else {
@@ -626,7 +628,12 @@ fn full_screen_conditions_share_one_scan_per_monitor() {
     }
     let mut out = Fake(0);
     let mut target = Pattern {
-        rect: Screen { x: 0, y: 0, width: 1920, height: 1080 },
+        rect: Screen {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
         rgb: vec![],
         text: Some("VICTORY".into()),
         full_screen: true,
@@ -659,13 +666,31 @@ fn full_screen_watcher_confirms_before_goal_and_reuses_scan() {
         }
         fn screen_text(&mut self, _: Screen) -> Result<String, String> {
             self.scans += 1;
-            Ok(if self.sends == 0 { "LEVEL UP VICTORY" } else { "VICTORY" }.into())
+            Ok(if self.sends == 0 {
+                "LEVEL UP VICTORY"
+            } else {
+                "VICTORY"
+            }
+            .into())
         }
     }
-    let rect = Screen { x: 0, y: 0, width: 1920, height: 1080 };
-    let target = Pattern { rect, rgb: vec![], text: Some("VICTORY".into()), full_screen: true };
+    let rect = Screen {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let target = Pattern {
+        rect,
+        rgb: vec![],
+        text: Some("VICTORY".into()),
+        full_screen: true,
+    };
     let watcher = Watcher {
-        pattern: Some(Pattern { text: Some("LEVEL UP".into()), ..target.clone() }),
+        pattern: Some(Pattern {
+            text: Some("LEVEL UP".into()),
+            ..target.clone()
+        }),
         recovery: Some(std::sync::Arc::new(Track {
             desktop: rect,
             monitors: vec![rect],
@@ -677,7 +702,10 @@ fn full_screen_watcher_confirms_before_goal_and_reuses_scan() {
     };
     let mut out = Fake::default();
     let control = Control::new(Options::default(), "test".into());
-    let timeout = Delay { value: 20, unit: crate::sequence::Unit::Seconds };
+    let timeout = Delay {
+        value: 20,
+        unit: crate::sequence::Unit::Seconds,
+    };
     assert!(wait_image(&mut out, &control, &target, timeout, &[watcher], 1.0).unwrap());
     assert_eq!(out.sends, 1);
     assert_eq!(out.scans, 4);

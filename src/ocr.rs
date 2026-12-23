@@ -172,5 +172,8 @@ fn tesseract_reads_generated_bitmap() {
         screen[start..start + width * 3].copy_from_slice(&rgb[y * width * 3..(y + 1) * width * 3]);
     }
     let output = recognize_screen(&screen, screen_w, screen_h).unwrap();
-    assert!(matches("LEVEL UP", &output), "Full-screen OCR returned {output:?}");
+    assert!(
+        matches("LEVEL UP", &output),
+        "Full-screen OCR returned {output:?}"
+    );
 }

@@ -467,12 +467,20 @@ fn full_screen_ocr_version_compatibility() {
                 },
                 Block::WaitImage {
                     pattern: Some(crate::vision::Pattern {
-                        rect: Screen { x: 0, y: 0, width: 1920, height: 1080 },
+                        rect: Screen {
+                            x: 0,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                        },
                         rgb: vec![],
                         text: Some("VICTORY".into()),
                         full_screen: true,
                     }),
-                    timeout: Delay { value: 15, unit: Unit::Minutes },
+                    timeout: Delay {
+                        value: 15,
+                        unit: Unit::Minutes,
+                    },
                     watchers: vec![],
                 },
             ],
@@ -487,7 +495,9 @@ fn full_screen_ocr_version_compatibility() {
 
     // Version 3 still supports saved regional text rules.
     if let Content::Sequence { blocks } = &mut sequence.content
-        && let Block::WaitImage { pattern: Some(p), .. } = &mut blocks[1]
+        && let Block::WaitImage {
+            pattern: Some(p), ..
+        } = &mut blocks[1]
     {
         p.rect.width = crate::vision::TEXT_WIDTH;
         p.rect.height = crate::vision::TEXT_HEIGHT;
