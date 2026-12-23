@@ -13,7 +13,7 @@ use crate::{
     sequence::{Block, Content, Document, MAX_BLOCKS, MAX_EVENTS},
 };
 use eframe::egui::{self, ViewportCommand as View};
-use files::{Files, Job, Reply, Target};
+use files::{CaptureMode, Files, Job, Reply, Target};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -427,7 +427,7 @@ impl App {
                                 let preview =
                                     preview.split_whitespace().collect::<Vec<_>>().join(" ");
                                 self.error = Some(if preview.is_empty() {
-                                    "OCR found no text; recapture a clearer area.".into()
+                                    "OCR found no text now; enter the expected text and test when visible.".into()
                                 } else {
                                     format!("OCR read: {preview}")
                                 });

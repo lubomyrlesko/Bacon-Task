@@ -17,11 +17,17 @@ pub enum Target {
     Replace(usize),
     Recovery(usize, usize),
 }
+#[derive(Clone, Copy)]
+pub enum CaptureMode {
+    Image,
+    Text,
+    FullScreen,
+}
 pub enum Job {
     Save(Document),
     Open(Option<PathBuf>, Target),
     Settings(Config),
-    Capture(usize, Option<usize>, bool),
+    Capture(usize, Option<usize>, CaptureMode),
     Quit,
 }
 pub enum Reply {
@@ -87,14 +93,20 @@ fn file_job(window: Window, job: Job) -> Result<Reply, String> {
                 return Ok(Reply::Opened(path, doc, target));
             }
         }
-        Job::Capture(block, watcher, text) => {
+        Job::Capture(block, watcher, mode) => {
             thread::sleep(std::time::Duration::from_secs(4));
-            let (pattern, preview) = if text {
-                let pattern = crate::vision::capture_text()?;
-                let recognized = crate::vision::read_text(pattern.rect)?;
-                (pattern, Some(recognized))
-            } else {
-                (crate::vision::capture()?, None)
+            let (pattern, preview) = match mode {
+                CaptureMode::Image => (crate::vision::capture()?, None),
+                CaptureMode::Text => {
+                    let pattern = crate::vision::capture_text()?;
+                    let recognized = crate::vision::read_text(pattern.rect)?;
+                    (pattern, Some(recognized))
+                }
+                CaptureMode::FullScreen => {
+                    let pattern = crate::vision::capture_full_text()?;
+                    let recognized = crate::vision::read_screen_text(pattern.rect)?;
+                    (pattern, Some(recognized))
+                }
             };
             return Ok(Reply::Captured(block, watcher, pattern, preview));
         }

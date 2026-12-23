@@ -1,4 +1,4 @@
-//! Fixed-position screen templates. No screen data is captured outside a user
+//! Fixed-position screen templates and full-monitor OCR. No screen data is captured outside a user
 //! requested template capture or a visual wait.
 use crate::sequence::Screen;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,10 @@ const SAMPLES: usize = (WIDTH as usize / STRIDE) * (HEIGHT as usize / STRIDE);
 const CHANNELS: usize = SAMPLES * 3;
 pub const TEXT_WIDTH: i32 = 640;
 pub const TEXT_HEIGHT: i32 = 160;
+const MAX_CAPTURE_EDGE: i32 = 8192;
+const MAX_CAPTURE_PIXELS: i64 = 16_777_216;
+const OCR_MAX_WIDTH: usize = 1920;
+const OCR_MAX_HEIGHT: usize = 1080;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,18 +22,27 @@ pub struct Pattern {
     pub rgb: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_screen: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 impl Pattern {
     pub fn valid(&self) -> bool {
         if let Some(text) = &self.text {
-            return self.rect.valid()
-                && self.rect.width == TEXT_WIDTH
-                && self.rect.height == TEXT_HEIGHT
-                && self.rgb.is_empty()
+            return (if self.full_screen {
+                capture_size_valid(self.rect)
+            } else {
+                self.rect.valid()
+                    && self.rect.width == TEXT_WIDTH
+                    && self.rect.height == TEXT_HEIGHT
+            }) && self.rgb.is_empty()
                 && text.len() <= 128
                 && !crate::ocr::words(text).is_empty();
         }
-        self.rect.valid()
+        !self.full_screen
+            && self.rect.valid()
             && self.rect.width == WIDTH
             && self.rect.height == HEIGHT
             && self.rgb.len() == CHANNELS
@@ -83,6 +96,7 @@ pub fn capture() -> Result<Pattern, String> {
         rect,
         rgb: sample(rect)?,
         text: None,
+        full_screen: false,
     };
     if !p.valid() {
         return Err("Choose a distinctive, non-uniform image.".into());
@@ -111,6 +125,23 @@ pub fn capture_text() -> Result<Pattern, String> {
         rect,
         rgb: vec![],
         text: Some(String::new()),
+        full_screen: false,
+    })
+}
+
+/// Select the entire monitor beneath the cursor; the target text need not be visible.
+pub fn capture_full_text() -> Result<Pattern, String> {
+    let (x, y) = pointer()?;
+    let (_, monitors) = crate::native::layout();
+    let rect = monitors
+        .into_iter()
+        .find(|m| m.contains(x, y) && capture_size_valid(*m))
+        .ok_or("Choose a supported monitor (up to 8192 pixels per edge and 16 MP).")?;
+    Ok(Pattern {
+        rect,
+        rgb: vec![],
+        text: Some(String::new()),
+        full_screen: true,
     })
 }
 
@@ -341,19 +372,82 @@ pub fn read_text(rect: Screen) -> Result<String, String> {
     )
 }
 
+/// Scan a whole saved monitor, not arbitrary off-screen or oversized regions.
+pub fn read_screen_text(rect: Screen) -> Result<String, String> {
+    if !capture_size_valid(rect) || !crate::native::layout().1.contains(&rect) {
+        return Err("The full-screen OCR monitor changed. Recapture it in the editor.".into());
+    }
+    let rgb = capture_rgb(rect)?;
+    let (rgb, width, height) = fit_ocr(rgb, rect.width as usize, rect.height as usize);
+    crate::ocr::recognize_screen(&rgb, width, height)
+}
+
+fn fit_ocr(rgb: Vec<u8>, width: usize, height: usize) -> (Vec<u8>, usize, usize) {
+    if width <= OCR_MAX_WIDTH && height <= OCR_MAX_HEIGHT {
+        return (rgb, width, height);
+    }
+    let (w, h) = if width * OCR_MAX_HEIGHT >= height * OCR_MAX_WIDTH {
+        (OCR_MAX_WIDTH, (height * OCR_MAX_WIDTH / width).max(1))
+    } else {
+        ((width * OCR_MAX_HEIGHT / height).max(1), OCR_MAX_HEIGHT)
+    };
+    let mut resized = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let from = (y * height / h * width + x * width / w) * 3;
+            resized.extend_from_slice(&rgb[from..from + 3]);
+        }
+    }
+    (resized, w, h)
+}
+
+fn capture_size_valid(rect: Screen) -> bool {
+    rect.valid()
+        && rect.width <= MAX_CAPTURE_EDGE
+        && rect.height <= MAX_CAPTURE_EDGE
+        && i64::from(rect.width) * i64::from(rect.height) <= MAX_CAPTURE_PIXELS
+}
+
 fn inside_desktop(rect: Screen) -> bool {
-    if !rect.valid()
-        || !matches!(
-            (rect.width, rect.height),
-            (WIDTH, HEIGHT) | (TEXT_WIDTH, TEXT_HEIGHT)
-        )
-    {
+    if !capture_size_valid(rect) {
         return false;
     }
     let (_, monitors) = crate::native::layout();
     monitors.iter().any(|m| {
         m.contains(rect.x, rect.y) && m.contains(rect.x + rect.width - 1, rect.y + rect.height - 1)
     })
+}
+
+#[test]
+fn full_screen_pattern_requires_text_and_bounded_dimensions() {
+    let mut p = Pattern {
+        rect: Screen {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        rgb: vec![],
+        text: Some("LEVEL UP".into()),
+        full_screen: true,
+    };
+    assert!(p.valid());
+    p.full_screen = false;
+    assert!(!p.valid());
+    p.full_screen = true;
+    p.rect.width = 100_000;
+    assert!(!p.valid());
+    p.rect.width = 1920;
+    p.text = None;
+    assert!(!p.valid());
+}
+
+#[test]
+fn full_screen_resize_preserves_aspect_and_pixel_bounds() {
+    let (rgb, w, h) = fit_ocr(vec![42; 2560 * 1440 * 3], 2560, 1440);
+    assert_eq!((w, h), (1920, 1080));
+    assert_eq!(rgb.len(), w * h * 3);
+    assert!(rgb.iter().all(|&v| v == 42));
 }
 
 #[test]
@@ -369,8 +463,19 @@ fn rejects_missing_or_different_image() {
         },
         rgb: rgb.clone(),
         text: None,
+        full_screen: false,
     };
     assert!(p.matches(&rgb));
     assert!(!p.matches(&[]));
     assert!(!p.matches(&vec![100; CHANNELS]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "isolated Xvfb only"]
+fn x11_integration_full_screen_capture() -> Result<(), String> {
+    let rect = crate::native::layout().1.into_iter().next().ok_or("No monitor")?;
+    let rgb = capture_rgb(rect)?;
+    assert_eq!(rgb.len(), rect.width as usize * rect.height as usize * 3);
+    Ok(())
 }

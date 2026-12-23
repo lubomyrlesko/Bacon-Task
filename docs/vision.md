@@ -32,9 +32,10 @@ The reference is deliberately small; choose a distinctive image and confirm
 that false positives do not trigger recovery. Use only a permitted automation
 target.
 
-New documents are format version 3. Versions 1 and 2 can still be opened;
-visual waits require version 2, and OCR requires version 3. The Windows VK/scancode representation is
-unchanged. Older builds cannot read a v3 document. Keep backups before saving.
+New documents are format version 4. Versions 1–3 can still be opened;
+visual waits require version 2, regional OCR requires version 3, and full-screen OCR
+requires version 4. The Windows VK/scancode representation is unchanged.
+Older builds cannot read a v4 document. Keep backups before saving.
 
 ## Optional OCR text conditions
 
@@ -59,6 +60,23 @@ still approximate; changing fonts, shadows, animation and low contrast can
 cause missed or wrong readings. A text condition can be mixed with image
 conditions in the same wait. OCR is never run during ordinary macro recording
 or playback; text conditions work only during visual waits.
+
+### Full screen OCR
+
+Choose **Full screen OCR • 4s** and place the cursor anywhere on the monitor
+that will show the application. This records the entire monitor's coordinates,
+not a small region. The label does not need to be visible while configuring:
+enter the exact expected text afterward. The preview may show unrelated text if
+the target is not visible yet. Unlike image templates, no screenshot is stored.
+
+During a visual wait containing full-screen OCR, the scheduler waits three seconds
+between polling sweeps. All full-screen rules on the same monitor share one
+Tesseract read per sweep. Popups and the goal need a second fresh matching scan
+before actions proceed; a possible popup takes priority. Screens larger than
+1920 × 1080 are reduced proportionally for OCR. The full-screen scan uses
+Tesseract's sparse text mode. Keep the intended monitor and game visible and
+enable Hide during playback, as text in unrelated windows can trigger a match.
+Recovery macros still use recorded coordinates; OCR does not locate click targets.
 
 OCR sends an in-memory screenshot to a local Tesseract subprocess, with no
 network or temporary screenshot files. Each OCR call is bounded to five

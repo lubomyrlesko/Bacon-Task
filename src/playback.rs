@@ -145,6 +145,10 @@ pub trait Output {
     fn text(&mut self, rect: Screen) -> Result<String, String> {
         crate::vision::read_text(rect)
     }
+
+    fn screen_text(&mut self, rect: Screen) -> Result<String, String> {
+        crate::vision::read_screen_text(rect)
+    }
 }
 
 fn same(a: Action, b: Action) -> bool {
@@ -248,9 +252,24 @@ fn play_track<O: Output>(
     Ok(control.wait(start + Duration::from_millis(1)))
 }
 
-fn condition_matches<O: Output>(out: &mut O, pattern: &Pattern) -> Result<bool, String> {
+/// Use one fresh OCR result per monitor for all rules in a polling sweep.
+fn condition_matches<O: Output>(
+    out: &mut O,
+    pattern: &Pattern,
+    screens: &mut Vec<(Screen, String)>,
+) -> Result<bool, String> {
     if let Some(expected) = &pattern.text {
-        Ok(crate::ocr::matches(expected, &out.text(pattern.rect)?))
+        if pattern.full_screen {
+            if let Some((_, text)) = screens.iter().find(|(rect, _)| *rect == pattern.rect) {
+                return Ok(crate::ocr::matches(expected, text));
+            }
+            let text = out.screen_text(pattern.rect)?;
+            let matched = crate::ocr::matches(expected, &text);
+            screens.push((pattern.rect, text));
+            Ok(matched)
+        } else {
+            Ok(crate::ocr::matches(expected, &out.text(pattern.rect)?))
+        }
     } else {
         Ok(pattern.matches(&out.image(pattern.rect)?))
     }
@@ -268,6 +287,14 @@ fn wait_image<O: Output>(
     let end = control.lock().elapsed() + Duration::from_secs(timeout.seconds());
     let mut retries = vec![0_u8; watchers.len()];
     let mut target_seen = false;
+    let mut full_candidate = None;
+    let poll_interval = if target.full_screen
+        || watchers.iter().any(|w| w.pattern.as_ref().is_some_and(|p| p.full_screen))
+    {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_secs(1)
+    };
     loop {
         if !control.wait(Duration::ZERO) {
             return Ok(false);
@@ -275,7 +302,9 @@ fn wait_image<O: Output>(
         let now = {
             let mut c = control.lock();
             c.progress.state = State::Waiting;
-            c.progress.name = if target.text.is_some() {
+            c.progress.name = if target.full_screen {
+                "Waiting for full-screen OCR".into()
+            } else if target.text.is_some() {
                 "Waiting for text".into()
             } else {
                 "Waiting for image".into()
@@ -287,12 +316,14 @@ fn wait_image<O: Output>(
             return Err("Visual wait timed out; playback stopped.".into());
         }
         let mut recovered = false;
+        let mut pending_full = None;
+        let mut screens = vec![];
         for (i, watcher) in watchers.iter().enumerate() {
             let pattern = watcher
                 .pattern
                 .as_ref()
                 .ok_or("Missing watcher condition.")?;
-            let matching = condition_matches(out, pattern)?;
+            let matching = condition_matches(out, pattern, &mut screens)?;
             if !control.wait(Duration::ZERO) {
                 return Ok(false);
             }
@@ -302,22 +333,31 @@ fn wait_image<O: Output>(
             if !matching {
                 continue;
             }
-            // Require a second match; a transient frame must not trigger clicks.
-            if !control.wait(now + Duration::from_millis(300)) {
-                return Ok(false);
-            }
-            if control.lock().elapsed() >= end {
-                return Err("Visual wait timed out; playback stopped.".into());
-            }
-            let confirmed = condition_matches(out, pattern)?;
-            if !control.wait(Duration::ZERO) {
-                return Ok(false);
-            }
-            if control.lock().elapsed() >= end {
-                return Err("Visual wait timed out; playback stopped.".into());
-            }
-            if !confirmed {
-                continue;
+            // Full-screen rules confirm on the next fresh polling sweep.
+            // Do not advance to the goal when a possible popup is present.
+            if pattern.full_screen {
+                if full_candidate != Some(i) {
+                    pending_full = Some(i);
+                    break;
+                }
+            } else {
+                // A regional condition must also match a second frame.
+                if !control.wait(now + Duration::from_millis(300)) {
+                    return Ok(false);
+                }
+                if control.lock().elapsed() >= end {
+                    return Err("Visual wait timed out; playback stopped.".into());
+                }
+                let confirmed = condition_matches(out, pattern, &mut screens)?;
+                if !control.wait(Duration::ZERO) {
+                    return Ok(false);
+                }
+                if control.lock().elapsed() >= end {
+                    return Err("Visual wait timed out; playback stopped.".into());
+                }
+                if !confirmed {
+                    continue;
+                }
             }
             if retries[i] >= 3 {
                 return Err("Watcher retry limit reached; playback stopped.".into());
@@ -336,8 +376,11 @@ fn wait_image<O: Output>(
             recovered = true;
             break;
         }
-        if !recovered {
-            let seen = condition_matches(out, target)?;
+        full_candidate = pending_full;
+        if pending_full.is_some() {
+            target_seen = false;
+        } else if !recovered {
+            let seen = condition_matches(out, target, &mut screens)?;
             if !control.wait(Duration::ZERO) {
                 return Ok(false);
             }
@@ -350,7 +393,7 @@ fn wait_image<O: Output>(
             }
             target_seen = seen;
         }
-        let next = (control.lock().elapsed() + Duration::from_secs(1)).min(end);
+        let next = (control.lock().elapsed() + poll_interval).min(end);
         if !control.wait(next) {
             return Ok(false);
         }
@@ -453,6 +496,7 @@ fn wait_image_matches_and_respects_emergency_stop() {
         },
         rgb: rgb.clone(),
         text: None,
+        full_screen: false,
     };
     let timeout = Delay {
         value: 3,
@@ -507,6 +551,7 @@ fn watcher_replays_once_then_continues_to_goal() {
             rect: popup_rect,
             rgb: popup.clone(),
             text: None,
+            full_screen: false,
         }),
         recovery: Some(std::sync::Arc::new(Track {
             desktop: popup_rect,
@@ -521,6 +566,7 @@ fn watcher_replays_once_then_continues_to_goal() {
         rect: goal_rect,
         rgb: goal.clone(),
         text: None,
+        full_screen: false,
     };
     let mut out = Fake {
         popup,
@@ -560,7 +606,79 @@ fn text_condition_uses_ocr_instead_of_image() {
         },
         rgb: vec![],
         text: Some("Level Up".into()),
+        full_screen: false,
     };
     assert!(pattern.valid());
-    assert!(condition_matches(&mut Fake, &pattern).unwrap());
+    assert!(condition_matches(&mut Fake, &pattern, &mut vec![]).unwrap());
+}
+
+#[test]
+fn full_screen_conditions_share_one_scan_per_monitor() {
+    struct Fake(usize);
+    impl Output for Fake {
+        fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {
+            panic!("Unexpected input")
+        }
+        fn screen_text(&mut self, _: Screen) -> Result<String, String> {
+            self.0 += 1;
+            Ok("LEVEL UP 125 VICTORY".into())
+        }
+    }
+    let mut out = Fake(0);
+    let mut target = Pattern {
+        rect: Screen { x: 0, y: 0, width: 1920, height: 1080 },
+        rgb: vec![],
+        text: Some("VICTORY".into()),
+        full_screen: true,
+    };
+    let mut popup = target.clone();
+    popup.text = Some("LEVEL UP".into());
+    let mut screens = vec![];
+    assert!(condition_matches(&mut out, &target, &mut screens).unwrap());
+    assert!(condition_matches(&mut out, &popup, &mut screens).unwrap());
+    assert_eq!(out.0, 1);
+    target.rect.x = 1920;
+    assert!(condition_matches(&mut out, &target, &mut screens).unwrap());
+    assert_eq!(out.0, 2);
+    screens.clear();
+    assert!(condition_matches(&mut out, &popup, &mut screens).unwrap());
+    assert_eq!(out.0, 3);
+}
+
+#[test]
+fn full_screen_watcher_confirms_before_goal_and_reuses_scan() {
+    #[derive(Default)]
+    struct Fake {
+        scans: usize,
+        sends: usize,
+    }
+    impl Output for Fake {
+        fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {
+            self.sends += 1;
+            Ok(())
+        }
+        fn screen_text(&mut self, _: Screen) -> Result<String, String> {
+            self.scans += 1;
+            Ok(if self.sends == 0 { "LEVEL UP VICTORY" } else { "VICTORY" }.into())
+        }
+    }
+    let rect = Screen { x: 0, y: 0, width: 1920, height: 1080 };
+    let target = Pattern { rect, rgb: vec![], text: Some("VICTORY".into()), full_screen: true };
+    let watcher = Watcher {
+        pattern: Some(Pattern { text: Some("LEVEL UP".into()), ..target.clone() }),
+        recovery: Some(std::sync::Arc::new(Track {
+            desktop: rect,
+            monitors: vec![rect],
+            events: vec![crate::sequence::Event {
+                delay_us: 0,
+                action: Action::Move { x: 1, y: 1 },
+            }],
+        })),
+    };
+    let mut out = Fake::default();
+    let control = Control::new(Options::default(), "test".into());
+    let timeout = Delay { value: 20, unit: crate::sequence::Unit::Seconds };
+    assert!(wait_image(&mut out, &control, &target, timeout, &[watcher], 1.0).unwrap());
+    assert_eq!(out.sends, 1);
+    assert_eq!(out.scans, 4);
 }

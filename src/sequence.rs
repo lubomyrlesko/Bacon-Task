@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const MAX_EVENTS: usize = 1_000_000;
 pub const MAX_BLOCKS: usize = 1024;
 pub const MAX_REPEAT: u32 = 999_999;
@@ -374,7 +374,7 @@ impl Document {
         valid_name(&self.name) && (1..=MAX_EVENTS).contains(&self.events())
     }
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.version, 1 | 2 | VERSION) {
+        if !(1..=VERSION).contains(&self.version) {
             return Err(format!(
                 "Unsupported file version {}. Expected {VERSION}.",
                 self.version
@@ -406,6 +406,17 @@ impl Document {
                                 .any(|w| w.pattern.as_ref().is_some_and(|p| p.text.is_some())))
                     {
                         return Err("OCR waits require document version 3.".into());
+                    }
+                    if self.version < 4
+                        && let Block::WaitImage {
+                            pattern, watchers, ..
+                        } = block
+                        && (pattern.as_ref().is_some_and(|p| p.full_screen)
+                            || watchers
+                                .iter()
+                                .any(|w| w.pattern.as_ref().is_some_and(|p| p.full_screen)))
+                    {
+                        return Err("Full-screen OCR requires document version 4.".into());
                     }
                     total += block.validate()?;
                 }

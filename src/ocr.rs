@@ -43,7 +43,21 @@ fn executable() -> Command {
 }
 
 pub fn recognize(rgb: &[u8], width: usize, height: usize) -> Result<String, String> {
-    if width == 0 || height == 0 || width > 1024 || height > 512 || rgb.len() != width * height * 3
+    recognize_with_mode(rgb, width, height, "6")
+}
+
+pub fn recognize_screen(rgb: &[u8], width: usize, height: usize) -> Result<String, String> {
+    // Sparse text mode locates labels anywhere in a full-screen screenshot.
+    recognize_with_mode(rgb, width, height, "11")
+}
+
+fn recognize_with_mode(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    page_mode: &str,
+) -> Result<String, String> {
+    if width == 0 || height == 0 || width > 1920 || height > 1080 || rgb.len() != width * height * 3
     {
         return Err("Invalid OCR image.".into());
     }
@@ -51,7 +65,7 @@ pub fn recognize(rgb: &[u8], width: usize, height: usize) -> Result<String, Stri
     let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
     image.extend_from_slice(rgb);
     let mut child = executable()
-        .args(["stdin", "stdout", "-l", "eng", "--psm", "6"])
+        .args(["stdin", "stdout", "-l", "eng", "--psm", page_mode])
         .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -149,4 +163,14 @@ fn tesseract_reads_generated_bitmap() {
     }
     let output = recognize(&rgb, width, height).unwrap();
     assert!(matches("LEVEL UP", &output), "OCR returned {output:?}");
+
+    // Place the same text away from the center of a full-screen test image.
+    let (screen_w, screen_h) = (1280, 720);
+    let mut screen = vec![255; screen_w * screen_h * 3];
+    for y in 0..height {
+        let start = ((y + 400) * screen_w + 700) * 3;
+        screen[start..start + width * 3].copy_from_slice(&rgb[y * width * 3..(y + 1) * width * 3]);
+    }
+    let output = recognize_screen(&screen, screen_w, screen_h).unwrap();
+    assert!(matches("LEVEL UP", &output), "Full-screen OCR returned {output:?}");
 }

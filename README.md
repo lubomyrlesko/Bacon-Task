@@ -31,7 +31,7 @@ Use **Settings → Global shortcuts → Apply shortcuts** to choose individual f
 
 - **Cycles** counts complete runs. Set it to 20 with an **Interval** of 30 sec for twenty runs separated by nineteen waits. **Infinite** runs until you stop it.
 - **Speed** offers 0.25×, 0.5×, 1×, 1.5×, 2× and 5×. It changes recorded timing only. Explicit waits, cycle intervals and start delay use wall-clock durations, excluding time paused.
-- **Sequence editor** starts with the current recording, if any. Add saved macros, waits and repeated macros. Change a macro, drag or type a duration or count, move blocks with the arrows and remove them with ×. Choose **Done** to return to the main controls. Use **New** for a blank sequence.
+- **Sequence editor** starts with the current recording, if any. Add saved macros, waits, repeated macros and [visual waits with optional full-screen OCR](docs/vision.md). Change a macro, drag or type a duration or count, move blocks with the arrows and remove them with ×. Choose **Done** to return to the main controls. Use **New** for a blank sequence.
 - **Pin** keeps the window above ordinary windows. The diagonal arrows toggle compact mode. Settings offers 50–100% opacity and an option to hide the window during playback. When minimizing to the tray is enabled, click the Bacon Task tray icon to restore the window.
 - **Status** uses gray for Idle, red for Recording, green for Playing, orange for Waiting and yellow for Paused. The application shows elapsed time, events, completed cycles and the remaining wait. The bar measures events completed across planned cycles, or within the current cycle for an infinite run.
 

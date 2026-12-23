@@ -454,3 +454,48 @@ fn cancellation_during_start_delay_sends_nothing() {
     c.stop();
     assert!(worker.join().unwrap().is_empty());
 }
+
+#[test]
+fn full_screen_ocr_version_compatibility() {
+    let mut sequence = Document::new(
+        "Full screen",
+        Content::Sequence {
+            blocks: vec![
+                Block::Play {
+                    name: "Macro".into(),
+                    track: track(&[(0, DOWN), (50, UP)]),
+                },
+                Block::WaitImage {
+                    pattern: Some(crate::vision::Pattern {
+                        rect: Screen { x: 0, y: 0, width: 1920, height: 1080 },
+                        rgb: vec![],
+                        text: Some("VICTORY".into()),
+                        full_screen: true,
+                    }),
+                    timeout: Delay { value: 15, unit: Unit::Minutes },
+                    watchers: vec![],
+                },
+            ],
+        },
+    );
+    assert!(sequence.validate().is_ok());
+    let json = serde_json::to_string(&sequence).unwrap();
+    let loaded: Document = serde_json::from_str(&json).unwrap();
+    assert!(loaded.validate().is_ok());
+    sequence.version = 3;
+    assert!(sequence.validate().is_err());
+
+    // Version 3 still supports saved regional text rules.
+    if let Content::Sequence { blocks } = &mut sequence.content
+        && let Block::WaitImage { pattern: Some(p), .. } = &mut blocks[1]
+    {
+        p.rect.width = crate::vision::TEXT_WIDTH;
+        p.rect.height = crate::vision::TEXT_HEIGHT;
+        p.full_screen = false;
+    }
+    assert!(sequence.validate().is_ok());
+    let json = serde_json::to_string(&sequence).unwrap();
+    assert!(!json.contains("full_screen"));
+    let loaded: Document = serde_json::from_str(&json).unwrap();
+    assert!(loaded.validate().is_ok());
+}

@@ -590,7 +590,7 @@ impl App {
                 self.dirty = true;
             }
         });
-        ui.weak("Blocks run in order. Select an image or OCR text region after a 4-second delay.");
+        ui.weak("Blocks run in order. Capture an image, OCR region or entire monitor after 4 seconds.");
         let mut movement = None;
         let len = blocks.len();
         egui::ScrollArea::vertical()
@@ -806,26 +806,31 @@ impl App {
         }
     }
 }
-/// Return the requested capture mode (true for OCR) and whether text was edited.
+/// Return the requested capture mode and whether the text was edited.
 fn visual_condition(
     ui: &mut Ui,
     pattern: &mut Option<crate::vision::Pattern>,
-) -> (Option<bool>, bool) {
+) -> (Option<CaptureMode>, bool) {
     let mut capture = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(match pattern.as_ref() {
+            Some(p) if p.full_screen => "Full screen OCR set",
             Some(p) if p.text.is_some() => "OCR area set",
             Some(_) => "Image captured",
             None => "No condition",
         });
         if ui.button("Image • 4s").clicked() {
-            capture = Some(false);
+            capture = Some(CaptureMode::Image);
         }
         if ui.button("Text • 4s").clicked() {
-            capture = Some(true);
+            capture = Some(CaptureMode::Text);
+        }
+        if ui.button("Full screen OCR • 4s").clicked() {
+            capture = Some(CaptureMode::FullScreen);
         }
     });
     let mut changed = false;
+    let full_screen = pattern.as_ref().is_some_and(|p| p.full_screen);
     if let Some(text) = pattern.as_mut().and_then(|p| p.text.as_mut()) {
         changed = ui
             .add(
@@ -834,7 +839,11 @@ fn visual_condition(
                     .char_limit(128),
             )
             .changed();
-        ui.weak("OCR: 640 × 160 px centered on the cursor. Requires Tesseract (English).");
+        if full_screen {
+            ui.weak("OCR: entire monitor under the cursor. Scans about every 3 seconds. Requires Tesseract (English).");
+        } else {
+            ui.weak("OCR: 640 × 160 px centered on the cursor. Requires Tesseract (English).");
+        }
     } else {
         ui.weak("Image: 96 × 64 px centered on the cursor.");
     }
