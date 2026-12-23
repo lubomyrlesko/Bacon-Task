@@ -4,12 +4,14 @@ use super::{
     screens,
     tray::Tray,
 };
+#[cfg(test)]
+use crate::sequence::Action;
 use crate::{
     config::Options,
     hotkeys::{self, Command},
     playback::{self, Control},
     recorder::Recorder,
-    sequence::{Action, Block, Track},
+    sequence::{Block, Track},
 };
 use std::{
     io::{Read, Write},
@@ -564,5 +566,135 @@ fn x11_integration() -> ResultX<()> {
             ..
         }
     )));
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated Xvfb only"]
+fn x11_integration_service() -> ResultX<()> {
+    use crate::{
+        playback::Output,
+        sequence::{Button, Event as MacroEvent, Track},
+    };
+    use std::time::Duration;
+    let (c, r) = connect()?;
+    let id = c.generate_id()?;
+    c.create_window(
+        0,
+        id,
+        r,
+        300,
+        300,
+        100,
+        100,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )?
+    .check()?;
+    c.map_window(id)?.check()?;
+    let keys = [8, 9, 10, 12];
+    let service = Service::start(Window(id), keys, false, Default::default())?;
+    let receive = || service.rx.recv_timeout(Duration::from_secs(3));
+    service.send(Request::Bind(keys));
+    assert!(matches!(receive()?, Notice::Bound(Ok(()))));
+    let (d, monitors) = screens(&c, r)?;
+    let mut out = Input::prepare(Keys::read(&c)?, &[], &[])?;
+    let mut key = |vk, scan| -> ResultX<()> {
+        for down in [true, false] {
+            out.send(
+                Action::Key {
+                    vk,
+                    scan,
+                    extended: false,
+                    down,
+                },
+                d,
+                false,
+            )?;
+        }
+        Ok(())
+    };
+    key(0x77, 66)?;
+    assert!(matches!(receive()?, Notice::Shortcut(Command::Record)));
+    let count = Arc::new(AtomicUsize::new(0));
+    service.send(Request::Record(count.clone()));
+    for _ in 0..50 {
+        thread::sleep(Duration::from_millis(10));
+        key(65, 30)?;
+        if count.load(Ordering::Relaxed) >= 2 {
+            break;
+        }
+    }
+    key(0x77, 66)?;
+    let Notice::Recorded(Some(track)) = receive()? else {
+        panic!("missing recording")
+    };
+    assert!(
+        track
+            .events
+            .iter()
+            .all(|e| matches!(e.action, Action::Key { vk: 65, .. }))
+    );
+    let opts = Options {
+        start_s: 0,
+        ..Default::default()
+    };
+    let control = Arc::new(Control::new(opts, "X11".into()));
+    let track = Track {
+        desktop: d,
+        monitors,
+        events: vec![
+            MacroEvent {
+                delay_us: 0,
+                action: Action::Button {
+                    x: 50,
+                    y: 50,
+                    button: Button::Left,
+                    down: true,
+                },
+            },
+            MacroEvent {
+                delay_us: 7_200_000_000,
+                action: Action::Move { x: 10, y: 10 },
+            },
+        ],
+    };
+    service.send(Request::Play(
+        vec![Block::Play {
+            name: "test".into(),
+            track: Arc::new(track),
+        }],
+        opts,
+        control.clone(),
+        true,
+    ));
+    let held = || -> ResultX<bool> {
+        Ok(c.query_pointer(r)?
+            .reply()?
+            .mask
+            .contains(KeyButMask::BUTTON1))
+    };
+    for _ in 0..100 {
+        if held()? {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(held()?);
+    assert!(!Window(id).is_visible());
+    key(0x79, 68)?;
+    for _ in 0..100 {
+        if control.snapshot().state == playback::State::Paused {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(control.snapshot().state, playback::State::Paused);
+    key(0x7b, 88)?;
+    assert!(matches!(receive()?, Notice::Finished(Ok(()))));
+    assert!(!held()?);
+    assert!(Window(id).is_visible());
     Ok(())
 }
