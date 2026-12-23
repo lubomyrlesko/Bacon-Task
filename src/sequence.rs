@@ -207,12 +207,17 @@ impl Block {
                     || !(1..=86400).contains(&timeout.seconds())
                     || watchers.len() > 4
                 {
-                    return Err("Capture an image or configure OCR text, and set a timeout up to 24 hours.".into());
+                    return Err(
+                        "Capture an image or configure OCR text, and set a timeout up to 24 hours."
+                            .into(),
+                    );
                 }
                 let mut total = 0;
                 for watcher in watchers {
                     if !watcher.pattern.as_ref().is_some_and(Pattern::valid) {
-                        return Err("Capture an image or configure OCR text for every watcher.".into());
+                        return Err(
+                            "Capture an image or configure OCR text for every watcher.".into()
+                        );
                     }
                     total += check_track(
                         watcher
@@ -392,9 +397,13 @@ impl Document {
                         return Err("Visual waits require document version 2.".into());
                     }
                     if self.version < 3
-                        && let Block::WaitImage { pattern, watchers, .. } = block
+                        && let Block::WaitImage {
+                            pattern, watchers, ..
+                        } = block
                         && (pattern.as_ref().is_some_and(|p| p.text.is_some())
-                            || watchers.iter().any(|w| w.pattern.as_ref().is_some_and(|p| p.text.is_some())))
+                            || watchers
+                                .iter()
+                                .any(|w| w.pattern.as_ref().is_some_and(|p| p.text.is_some())))
                     {
                         return Err("OCR waits require document version 3.".into());
                     }

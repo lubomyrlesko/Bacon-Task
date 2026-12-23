@@ -16,7 +16,10 @@ pub fn words(text: &str) -> Vec<String> {
 pub fn matches(expected: &str, observed: &str) -> bool {
     let expected = words(expected);
     let observed = words(observed);
-    !expected.is_empty() && observed.windows(expected.len()).any(|w| w == expected.as_slice())
+    !expected.is_empty()
+        && observed
+            .windows(expected.len())
+            .any(|w| w == expected.as_slice())
 }
 
 fn executable() -> Command {
@@ -40,8 +43,7 @@ fn executable() -> Command {
 }
 
 pub fn recognize(rgb: &[u8], width: usize, height: usize) -> Result<String, String> {
-    if width == 0 || height == 0 || width > 1024 || height > 512
-        || rgb.len() != width * height * 3
+    if width == 0 || height == 0 || width > 1024 || height > 512 || rgb.len() != width * height * 3
     {
         return Err("Invalid OCR image.".into());
     }
@@ -55,7 +57,9 @@ pub fn recognize(rgb: &[u8], width: usize, height: usize) -> Result<String, Stri
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Cannot start optional OCR. Install Tesseract and English data: {e}"))?;
+        .map_err(|e| {
+            format!("Cannot start optional OCR. Install Tesseract and English data: {e}")
+        })?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     // Read and write concurrently so a full pipe cannot stall the watchdog.
@@ -102,14 +106,30 @@ fn text_match_is_case_and_punctuation_insensitive_but_not_partial() {
 fn tesseract_reads_generated_bitmap() {
     // A crisp 5×7 capital font, scaled 8x, built without a font dependency.
     let letters = [
-        ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-        ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-        ["10001", "10001", "10001", "01010", "01010", "00100", "00100"],
-        ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-        ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-        ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
-        ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-        ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+        [
+            "10000", "10000", "10000", "10000", "10000", "10000", "11111",
+        ],
+        [
+            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
+        ],
+        [
+            "10001", "10001", "10001", "01010", "01010", "00100", "00100",
+        ],
+        [
+            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
+        ],
+        [
+            "10000", "10000", "10000", "10000", "10000", "10000", "11111",
+        ],
+        [
+            "00000", "00000", "00000", "00000", "00000", "00000", "00000",
+        ],
+        [
+            "10001", "10001", "10001", "10001", "10001", "10001", "01110",
+        ],
+        [
+            "11110", "10001", "10001", "11110", "10000", "10000", "10000",
+        ],
     ];
     let (width, height) = (420, 100);
     let mut rgb = vec![255; width * height * 3];

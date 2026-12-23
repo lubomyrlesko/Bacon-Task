@@ -281,7 +281,17 @@ fn capture_rgb(rect: Screen) -> Result<Vec<u8>, String> {
         }
         let previous = SelectObject(memory, bitmap);
         let mut ok = !previous.is_null()
-            && BitBlt(memory, 0, 0, rect.width, rect.height, dc, rect.x, rect.y, SRCCOPY) != 0;
+            && BitBlt(
+                memory,
+                0,
+                0,
+                rect.width,
+                rect.height,
+                dc,
+                rect.x,
+                rect.y,
+                SRCCOPY,
+            ) != 0;
         if !previous.is_null() {
             SelectObject(memory, previous);
         }
@@ -324,19 +334,26 @@ pub fn read_text(rect: Screen) -> Result<String, String> {
     if rect.width != TEXT_WIDTH || rect.height != TEXT_HEIGHT {
         return Err("Invalid OCR area.".into());
     }
-    crate::ocr::recognize(&capture_rgb(rect)?, rect.width as usize, rect.height as usize)
+    crate::ocr::recognize(
+        &capture_rgb(rect)?,
+        rect.width as usize,
+        rect.height as usize,
+    )
 }
 
 fn inside_desktop(rect: Screen) -> bool {
     if !rect.valid()
-        || !matches!((rect.width, rect.height), (WIDTH, HEIGHT) | (TEXT_WIDTH, TEXT_HEIGHT))
+        || !matches!(
+            (rect.width, rect.height),
+            (WIDTH, HEIGHT) | (TEXT_WIDTH, TEXT_HEIGHT)
+        )
     {
         return false;
     }
     let (_, monitors) = crate::native::layout();
-    monitors
-        .iter()
-        .any(|m| m.contains(rect.x, rect.y) && m.contains(rect.x + rect.width - 1, rect.y + rect.height - 1))
+    monitors.iter().any(|m| {
+        m.contains(rect.x, rect.y) && m.contains(rect.x + rect.width - 1, rect.y + rect.height - 1)
+    })
 }
 
 #[test]

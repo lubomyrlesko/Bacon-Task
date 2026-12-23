@@ -288,7 +288,10 @@ fn wait_image<O: Output>(
         }
         let mut recovered = false;
         for (i, watcher) in watchers.iter().enumerate() {
-            let pattern = watcher.pattern.as_ref().ok_or("Missing watcher condition.")?;
+            let pattern = watcher
+                .pattern
+                .as_ref()
+                .ok_or("Missing watcher condition.")?;
             let matching = condition_matches(out, pattern)?;
             if !control.wait(Duration::ZERO) {
                 return Ok(false);

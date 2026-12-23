@@ -410,14 +410,16 @@ impl App {
                         if let Some(slot) = slot {
                             if let Some(text) = &mut pattern.text {
                                 *version = crate::sequence::VERSION;
-                                if let Some(old_text) = slot.as_ref().and_then(|p| p.text.as_ref()) {
+                                if let Some(old_text) = slot.as_ref().and_then(|p| p.text.as_ref())
+                                {
                                     text.clone_from(old_text);
                                 }
                             }
                             *slot = Some(pattern);
                             self.dirty = true;
                             if let Some(preview) = preview {
-                                let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                                let preview =
+                                    preview.split_whitespace().collect::<Vec<_>>().join(" ");
                                 self.error = Some(if preview.is_empty() {
                                     "OCR found no text; recapture a clearer area.".into()
                                 } else {

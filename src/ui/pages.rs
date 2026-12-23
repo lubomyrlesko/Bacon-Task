@@ -655,7 +655,12 @@ impl App {
                                         }
                                     });
                                 });
-                                if let Block::WaitImage { pattern, timeout, watchers } = block {
+                                if let Block::WaitImage {
+                                    pattern,
+                                    timeout,
+                                    watchers,
+                                } = block
+                                {
                                     ui.horizontal(|ui| {
                                         ui.label("Timeout");
                                         let before = *timeout;
@@ -673,14 +678,22 @@ impl App {
                                             ui.separator();
                                             ui.horizontal(|ui| {
                                                 ui.label(format!("Watcher {}", j + 1));
-                                                if ui.button(if w.recovery.is_some() { "Change macro" } else { "Choose macro" }).clicked() {
+                                                if ui
+                                                    .button(if w.recovery.is_some() {
+                                                        "Change macro"
+                                                    } else {
+                                                        "Choose macro"
+                                                    })
+                                                    .clicked()
+                                                {
                                                     job = Some(Target::Recovery(i, j));
                                                 }
                                                 if ui.button("×").clicked() {
                                                     remove = Some(j);
                                                 }
                                             });
-                                            let (mode, changed) = visual_condition(ui, &mut w.pattern);
+                                            let (mode, changed) =
+                                                visual_condition(ui, &mut w.pattern);
                                             if let Some(text) = mode {
                                                 capture = Some((i, Some(j), text));
                                             }
@@ -691,7 +704,13 @@ impl App {
                                         watchers.remove(j);
                                         self.dirty = true;
                                     }
-                                    if ui.add_enabled(watchers.len() < 4, egui::Button::new("+ Watcher")).clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            watchers.len() < 4,
+                                            egui::Button::new("+ Watcher"),
+                                        )
+                                        .clicked()
+                                    {
                                         watchers.push(crate::sequence::Watcher::default());
                                         self.dirty = true;
                                     }

@@ -6,6 +6,7 @@ mod native;
 #[cfg(target_os = "linux")]
 #[path = "native/linux/mod.rs"]
 mod native;
+mod ocr;
 mod playback;
 mod recorder;
 mod sequence;
@@ -13,7 +14,6 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod ui;
-mod ocr;
 mod vision;
 use eframe::egui;
 fn main() -> eframe::Result {
