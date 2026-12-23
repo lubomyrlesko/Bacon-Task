@@ -179,7 +179,9 @@ impl Block {
             Self::WaitImage { watchers, .. } => watchers.as_slice(),
             _ => &[],
         };
-        self.track().into_iter().chain(watchers.iter().filter_map(|w| w.recovery.as_ref()))
+        self.track()
+            .into_iter()
+            .chain(watchers.iter().filter_map(|w| w.recovery.as_ref()))
     }
     pub fn count(&self) -> u32 {
         match self {
@@ -196,7 +198,11 @@ impl Block {
                 check_track(track)
             }
             Self::Wait { duration } if (1..=MAX_REPEAT).contains(&duration.value) => Ok(0),
-            Self::WaitImage { pattern, timeout, watchers } => {
+            Self::WaitImage {
+                pattern,
+                timeout,
+                watchers,
+            } => {
                 if !pattern.as_ref().is_some_and(Pattern::valid)
                     || !(1..=86400).contains(&timeout.seconds())
                     || watchers.len() > 4
@@ -208,7 +214,12 @@ impl Block {
                     if !watcher.pattern.as_ref().is_some_and(Pattern::valid) {
                         return Err("Capture an image for every watcher.".into());
                     }
-                    total += check_track(watcher.recovery.as_ref().ok_or("Choose a recovery macro.")?)?;
+                    total += check_track(
+                        watcher
+                            .recovery
+                            .as_ref()
+                            .ok_or("Choose a recovery macro.")?,
+                    )?;
                 }
                 Ok(total)
             }
@@ -256,7 +267,15 @@ impl<'a> Cycle<'a> {
         self.blocks.iter().flat_map(|block| {
             (0..block.count()).map(move |_| match block {
                 Block::Wait { duration } => Step::Wait(duration.seconds()),
-                Block::WaitImage { pattern, timeout, watchers } => Step::WaitImage(pattern.as_ref().expect("validated template"), *timeout, watchers),
+                Block::WaitImage {
+                    pattern,
+                    timeout,
+                    watchers,
+                } => Step::WaitImage(
+                    pattern.as_ref().expect("validated template"),
+                    *timeout,
+                    watchers,
+                ),
                 Block::Play { name, track } | Block::Repeat { name, track, .. } => {
                     Step::Play(name, track)
                 }

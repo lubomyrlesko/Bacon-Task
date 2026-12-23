@@ -406,10 +406,18 @@ fn wait_image_matches_and_respects_emergency_stop() {
     let len = rgb.len();
     rgb[len / 2..].fill(220);
     let pattern = Pattern {
-        rect: Screen { x: 0, y: 0, width: 96, height: 64 },
+        rect: Screen {
+            x: 0,
+            y: 0,
+            width: 96,
+            height: 64,
+        },
         rgb: rgb.clone(),
     };
-    let timeout = Delay { value: 3, unit: crate::sequence::Unit::Seconds };
+    let timeout = Delay {
+        value: 3,
+        unit: crate::sequence::Unit::Seconds,
+    };
     let c = Control::new(Options::default(), "test".into());
     assert!(wait_image(&mut Fake(rgb.clone()), &c, &pattern, timeout, &[], 1.0).unwrap());
     c.stop();

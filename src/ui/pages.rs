@@ -572,7 +572,10 @@ impl App {
                 *version = crate::sequence::VERSION;
                 blocks.push(Block::WaitImage {
                     pattern: None,
-                    timeout: Delay { value: 10, unit: Unit::Minutes },
+                    timeout: Delay {
+                        value: 10,
+                        unit: Unit::Minutes,
+                    },
                     watchers: vec![],
                 });
                 self.dirty = true;

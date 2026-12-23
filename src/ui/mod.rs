@@ -187,8 +187,14 @@ impl App {
                         .iter()
                         .flat_map(Block::tracks)
                         .any(|t| t.desktop != desktop || t.monitors != monitors);
-                    if mismatch && doc.blocks().iter().any(|b| matches!(b, Block::WaitImage { .. })) {
-                        self.error = Some("Visual waits require the original monitor layout.".into());
+                    if mismatch
+                        && doc
+                            .blocks()
+                            .iter()
+                            .any(|b| matches!(b, Block::WaitImage { .. }))
+                    {
+                        self.error =
+                            Some("Visual waits require the original monitor layout.".into());
                         return;
                     }
                     if mismatch {
@@ -389,7 +395,11 @@ impl App {
                         content: Content::Sequence { blocks },
                         ..
                     }) = &mut self.doc
-                        && let Some(Block::WaitImage { pattern: target, watchers, .. }) = blocks.get_mut(block)
+                        && let Some(Block::WaitImage {
+                            pattern: target,
+                            watchers,
+                            ..
+                        }) = blocks.get_mut(block)
                     {
                         if let Some(index) = watcher {
                             if let Some(w) = watchers.get_mut(index) {

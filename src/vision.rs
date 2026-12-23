@@ -21,9 +21,17 @@ impl Pattern {
             && self.rect.width == WIDTH
             && self.rect.height == HEIGHT
             && self.rgb.len() == CHANNELS
-            && self.rgb.chunks_exact(3).filter(|pixel| {
-                pixel.iter().zip(&self.rgb[..3]).any(|(a, b)| a.abs_diff(*b) > 24)
-            }).count() >= SAMPLES / 10
+            && self
+                .rgb
+                .chunks_exact(3)
+                .filter(|pixel| {
+                    pixel
+                        .iter()
+                        .zip(&self.rgb[..3])
+                        .any(|(a, b)| a.abs_diff(*b) > 24)
+                })
+                .count()
+                >= SAMPLES / 10
     }
 
     pub fn matches(&self, rgb: &[u8]) -> bool {
@@ -33,7 +41,11 @@ impl Pattern {
         let mut errors = 0;
         let mut sum = 0;
         for (a, b) in self.rgb.chunks_exact(3).zip(rgb.chunks_exact(3)) {
-            let distance: u32 = a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(*b))).sum();
+            let distance: u32 = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                .sum();
             sum += distance;
             errors += usize::from(distance > 60);
         }
@@ -44,8 +56,10 @@ impl Pattern {
 pub fn capture() -> Result<Pattern, String> {
     let (x, y) = pointer()?;
     let rect = Screen {
-        x: x.checked_sub(WIDTH / 2).ok_or("Cursor outside capture area.")?,
-        y: y.checked_sub(HEIGHT / 2).ok_or("Cursor outside capture area.")?,
+        x: x.checked_sub(WIDTH / 2)
+            .ok_or("Cursor outside capture area.")?,
+        y: y.checked_sub(HEIGHT / 2)
+            .ok_or("Cursor outside capture area.")?,
         width: WIDTH,
         height: HEIGHT,
     };
@@ -113,30 +127,57 @@ fn pointer() -> Result<(i32, i32), String> {
     use x11rb::{connection::Connection, protocol::xproto::ConnectionExt};
     let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
     let root = conn.setup().roots[screen].root;
-    let p = conn.query_pointer(root).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+    let p = conn
+        .query_pointer(root)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
     Ok((i32::from(p.root_x), i32::from(p.root_y)))
 }
 
 #[cfg(target_os = "linux")]
 pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
-    use x11rb::{connection::Connection, protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder}};
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder},
+    };
     if !inside_desktop(rect) {
         return Err("The captured screen region is no longer available.".into());
     }
     let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
     let setup = conn.setup();
     let root = &setup.roots[screen];
-    let visual = root.allowed_depths.iter().flat_map(|d| &d.visuals).find(|v| v.visual_id == root.root_visual).ok_or("No root visual.")?;
-    let format = setup.pixmap_formats.iter().find(|f| f.depth == root.root_depth).ok_or("No root pixel format.")?;
-    if format.bits_per_pixel != 32 || visual.red_mask != 0xff0000 || visual.green_mask != 0xff00 || visual.blue_mask != 0xff {
+    let visual = root
+        .allowed_depths
+        .iter()
+        .flat_map(|d| &d.visuals)
+        .find(|v| v.visual_id == root.root_visual)
+        .ok_or("No root visual.")?;
+    let format = setup
+        .pixmap_formats
+        .iter()
+        .find(|f| f.depth == root.root_depth)
+        .ok_or("No root pixel format.")?;
+    if format.bits_per_pixel != 32
+        || visual.red_mask != 0xff0000
+        || visual.green_mask != 0xff00
+        || visual.blue_mask != 0xff
+    {
         return Err("Visual wait requires a standard 32-bit X11 TrueColor screen.".into());
     }
-    let reply = conn.get_image(
-        ImageFormat::Z_PIXMAP, root.root,
-        i16::try_from(rect.x).map_err(|_| "Capture x outside X11 range.")?,
-        i16::try_from(rect.y).map_err(|_| "Capture y outside X11 range.")?,
-        WIDTH as u16, HEIGHT as u16, u32::MAX,
-    ).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+    let reply = conn
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            root.root,
+            i16::try_from(rect.x).map_err(|_| "Capture x outside X11 range.")?,
+            i16::try_from(rect.y).map_err(|_| "Capture y outside X11 range.")?,
+            WIDTH as u16,
+            HEIGHT as u16,
+            u32::MAX,
+        )
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
     if reply.data.len() != (WIDTH * HEIGHT * 4) as usize {
         return Err("Unexpected screen capture layout.".into());
     }
@@ -144,7 +185,7 @@ pub fn sample(rect: Screen) -> Result<Vec<u8>, String> {
     for y in (0..HEIGHT as usize).step_by(STRIDE) {
         for x in (0..WIDTH as usize).step_by(STRIDE) {
             let i = (y * WIDTH as usize + x) * 4;
-            let bytes: [u8; 4] = reply.data[i..i+4].try_into().unwrap();
+            let bytes: [u8; 4] = reply.data[i..i + 4].try_into().unwrap();
             let p = if setup.image_byte_order == ImageOrder::LSB_FIRST {
                 u32::from_le_bytes(bytes)
             } else {
@@ -161,7 +202,9 @@ fn inside_desktop(rect: Screen) -> bool {
         return false;
     }
     let (_, monitors) = crate::native::layout();
-    monitors.iter().any(|m| m.contains(rect.x, rect.y) && m.contains(rect.x + WIDTH - 1, rect.y + HEIGHT - 1))
+    monitors
+        .iter()
+        .any(|m| m.contains(rect.x, rect.y) && m.contains(rect.x + WIDTH - 1, rect.y + HEIGHT - 1))
 }
 
 #[test]
@@ -169,7 +212,12 @@ fn rejects_missing_or_different_image() {
     let mut rgb = vec![40; CHANNELS];
     rgb[CHANNELS / 2..].fill(220);
     let p = Pattern {
-        rect: Screen { x: 0, y: 0, width: WIDTH, height: HEIGHT },
+        rect: Screen {
+            x: 0,
+            y: 0,
+            width: WIDTH,
+            height: HEIGHT,
+        },
         rgb: rgb.clone(),
     };
     assert!(p.matches(&rgb));
