@@ -449,7 +449,7 @@ fn pump(
                     } else if bindings.shared
                         && bindings.codes.contains(&code)
                         && bindings.plain(&c, r)?
-                        && k.flags & u32::from(xinput::KeyEventFlags::KEY_REPEAT) == 0
+                        && !k.flags.contains(xinput::KeyEventFlags::KEY_REPEAT)
                         && let Some(cmd) = bindings.press(code)
                     {
                         dispatch(cmd, &mut cap, &worker, post);
@@ -705,6 +705,7 @@ fn x11_integration_service_shared() -> ResultX<()> {
     service_test(true)
 }
 
+#[cfg(test)]
 fn service_test(shared: bool) -> ResultX<()> {
     use crate::{
         playback::Output,
