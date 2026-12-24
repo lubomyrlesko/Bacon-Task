@@ -127,7 +127,11 @@ impl App {
             Session::Recording(start, _) => Progress {
                 state: State::Recording,
                 elapsed: start.elapsed(),
-                name: "New recording".into(),
+                name: if self.cfg.raw_mouse {
+                    "Recording (Raw Input mouse)".into()
+                } else {
+                    "New recording".into()
+                },
                 ..Default::default()
             },
             Session::Playback(c) => c.snapshot(),
@@ -223,7 +227,7 @@ impl App {
                 self.page = Page::Main;
                 let n = Arc::new(AtomicUsize::new(0));
                 self.session = Session::Recording(Instant::now(), n.clone());
-                self.service.send(Request::Record(n));
+                self.service.send(Request::Record(n, self.cfg.raw_mouse));
             }
             Pending::Layout => {
                 self.page = Page::Main;

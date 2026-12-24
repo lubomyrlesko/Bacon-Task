@@ -34,6 +34,10 @@ pub(super) struct Tray {
     pub installed: bool,
 }
 impl Tray {
+    pub(super) fn hwnd(&self) -> HWND {
+        self.data.hWnd
+    }
+
     pub fn new() -> Self {
         // SAFETY: The class and icon use the executable's static resources. The
         // invisible top-level window receives TaskbarCreated after Explorer restarts.

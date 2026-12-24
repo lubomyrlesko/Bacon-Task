@@ -1,5 +1,6 @@
 pub mod hooks;
 mod input;
+mod raw_mouse;
 mod tray;
 
 use crate::sequence::Screen;

@@ -2,6 +2,7 @@ use super::{
     Window,
     input::{TAG, WindowsInput},
     last_error, layout,
+    raw_mouse::{Packet, RawMouse},
     tray::*,
 };
 use crate::{
@@ -40,7 +41,7 @@ mod tests;
 pub enum Request {
     Bind([u8; 4]),
     Tray(bool),
-    Record(Arc<AtomicUsize>),
+    Record(Arc<AtomicUsize>, bool),
     Play(Vec<Block>, Options, Arc<Control>, bool),
     Stop,
     Quit,
@@ -154,6 +155,15 @@ impl Active {
         }
     }
 
+    fn capture_mouse(&mut self, action: Action, point: POINT) {
+        let window = self.window;
+        let tray = self.tray;
+        self.mouse_event(action, || {
+            // SAFETY: The point and cached tray rectangle are local values.
+            (unsafe { PtInRect(&tray, point) } != 0) || window.owns_point(point)
+        });
+    }
+
     fn shortcut(&mut self, vk: u32, down: bool) -> bool {
         let Some(command) = hotkeys::action(self.keys, vk) else {
             return false;
@@ -257,12 +267,7 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return;
                 };
                 let Some(s) = session.as_mut() else { return };
-                let window = s.window;
-                let tray = s.tray;
-                s.mouse_event(a, || {
-                    // SAFETY: The point and cached tray rectangle are local values.
-                    (unsafe { PtInRect(&tray, k.pt) } != 0) || window.owns_point(k.pt)
-                });
+                s.capture_mouse(a, k.pt);
             });
         }
     }
@@ -270,10 +275,16 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
 
-struct Hooks(Vec<HHOOK>);
+struct Hooks {
+    handles: Vec<HHOOK>,
+    raw_mouse: Option<RawMouse>,
+}
 impl Hooks {
-    fn install(mut session: Active) -> Result<Self, String> {
-        let mut hooks = Self(vec![]);
+    fn install(mut session: Active, raw_target: Option<HWND>) -> Result<Self, String> {
+        let mut hooks = Self {
+            handles: vec![],
+            raw_mouse: raw_target.map(RawMouse::start).transpose()?,
+        };
         // SAFETY: Callbacks have static code lifetimes. Install and remove on
         // the same message thread. If the second hook fails, Drop removes the first.
         unsafe {
@@ -285,13 +296,13 @@ impl Hooks {
             if kb.is_null() {
                 return Err(last_error());
             }
-            hooks.0.push(kb);
-            if session.recording.is_some() {
+            hooks.handles.push(kb);
+            if session.recording.is_some() && hooks.raw_mouse.is_none() {
                 let m = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0);
                 if m.is_null() {
                     return Err(last_error());
                 }
-                hooks.0.push(m);
+                hooks.handles.push(m);
             }
         }
         SESSION.with(|c| c.replace(Some(session)));
@@ -301,12 +312,13 @@ impl Hooks {
 impl Drop for Hooks {
     fn drop(&mut self) {
         // SAFETY: Each handle was installed successfully and is consumed once.
-        for h in self.0.drain(..) {
+        for h in self.handles.drain(..) {
             unsafe {
                 UnhookWindowsHookEx(h);
             }
         }
         SESSION.with(|c| c.replace(None));
+        self.raw_mouse.take();
     }
 }
 fn unbind() {
@@ -380,6 +392,7 @@ fn pump(
     let mut hooks: Option<Hooks> = None;
     let mut worker: Option<Worker> = None;
     let mut last_recorded_count = 0;
+    let mut raw_read_error_shown = false;
     // SAFETY: Timer and queue are private to this control thread.
     let timer = unsafe { SetTimer(null_mut(), 0, 300, None) };
     let mut msg = MSG::default();
@@ -392,6 +405,35 @@ fn pump(
                         window.show_from_tray();
                     }
                     notify(Notice::Shortcut(cmd))
+                }
+                continue;
+            }
+            WM_INPUT
+                if hooks
+                    .as_ref()
+                    .and_then(|h| h.raw_mouse.as_ref())
+                    .is_some_and(|r| r.accepts(msg.hwnd)) =>
+            {
+                let packet = Packet::read(msg.lParam);
+                // SAFETY: Dispatch to the target message window so DefWindowProc
+                // can clean up the WM_INPUT message, including foreground packets.
+                unsafe {
+                    DispatchMessageW(&msg);
+                }
+                match packet {
+                    Ok(Some(packet)) => SESSION.with(|cell| {
+                        if let Ok(mut session) = cell.try_borrow_mut()
+                            && let Some(s) = session.as_mut()
+                        {
+                            packet.actions(|action| s.capture_mouse(action, packet.point));
+                        }
+                    }),
+                    Ok(None) => {}
+                    Err(error) if !raw_read_error_shown => {
+                        raw_read_error_shown = true;
+                        notify(Notice::Error(format!("Cannot read raw mouse input: {error}")));
+                    }
+                    Err(_) => {}
                 }
                 continue;
             }
@@ -411,7 +453,12 @@ fn pump(
                 if to_tray {
                     tray.minimize(window)
                 }
-                if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
+                if let Some(raw) = hooks.as_mut().and_then(|h| h.raw_mouse.as_mut())
+                    && let Err(error) = raw.ensure_registered()
+                {
+                    notify(Notice::Error(format!("Raw mouse registration lost: {error}")));
+                    Request::Stop
+                } else if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
                     Request::Stop
                 } else {
                     continue;
@@ -493,10 +540,10 @@ fn pump(
                     notify(Notice::Recorded(track.filter(|t| !t.events.is_empty())));
                 }
             }
-            Request::Record(_) | Request::Play(..) if hooks.is_none() => {
+            Request::Record(..) | Request::Play(..) if hooks.is_none() => {
                 // Do shell IPC before starting the playback clock or installing
                 // hooks. A busy Explorer must not delay an emergency stop.
-                tray.update(if matches!(request, Request::Record(_)) {
+                tray.update(if matches!(request, Request::Record(..)) {
                     "Recording"
                 } else {
                     "Playing"
@@ -511,8 +558,9 @@ fn pump(
                     closing: false,
                 };
                 match &request {
-                    Request::Record(count) => {
+                    Request::Record(count, _) => {
                         last_recorded_count = 0;
+                        raw_read_error_shown = false;
                         if !window.is_visible() {
                             window.show_from_tray();
                         }
@@ -522,10 +570,11 @@ fn pump(
                     Request::Play(_, _, control, _) => session.playing = Some(control.clone()),
                     _ => unreachable!(),
                 }
+                let raw_target = matches!(request, Request::Record(_, true)).then(|| tray.hwnd());
                 unbind();
-                match Hooks::install(session) {
+                match Hooks::install(session, raw_target) {
                     Err(e) => notify(Notice::Finished(Err(format!(
-                        "Cannot install input hooks: {e}"
+                        "Cannot start input capture: {e}"
                     )))),
                     Ok(h) => {
                         hooks = Some(h);

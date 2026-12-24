@@ -244,6 +244,11 @@ fn invalid_preferences_are_bounded() {
     assert_eq!(cfg.options.speed, 1.);
     assert_eq!(cfg.options.cycles, 1);
     assert_eq!(cfg.hotkeys, Config::default().hotkeys);
+    assert!(!cfg.raw_mouse);
+    let game_cfg: Config = serde_json::from_str(r#"{"raw_mouse":true}"#).unwrap();
+    assert!(game_cfg.raw_mouse);
+    let serialized = serde_json::to_string(&game_cfg).unwrap();
+    assert!(serde_json::from_str::<Config>(&serialized).unwrap().raw_mouse);
     for n in 0..10 {
         cfg.touch(format!("{n}.bacon").into());
     }
