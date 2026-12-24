@@ -509,7 +509,8 @@ fn pump(
                     .map(RawMouse::ensure_registered);
                 if let Some(result) = &registration {
                     SESSION.with(|cell| {
-                        if let Some(d) = cell.borrow().as_ref().and_then(|s| s.diagnostics.as_ref()) {
+                        if let Some(d) = cell.borrow().as_ref().and_then(|s| s.diagnostics.as_ref())
+                        {
                             bump(&d.counters.raw_registration_checks);
                             match result {
                                 Ok(true) => bump(&d.counters.raw_rebinds),
@@ -647,7 +648,8 @@ fn pump(
                     Request::Play(_, _, control, _) => session.playing = Some(control.clone()),
                     _ => unreachable!(),
                 }
-                let raw_target = matches!(request, Request::Record(_, true, _)).then(|| tray.hwnd());
+                let raw_target =
+                    matches!(request, Request::Record(_, true, _)).then(|| tray.hwnd());
                 unbind();
                 match Hooks::install(session, raw_target) {
                     Err(e) => notify(Notice::Finished(Err(format!(
