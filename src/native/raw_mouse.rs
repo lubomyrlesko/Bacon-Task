@@ -71,15 +71,16 @@ impl RawMouse {
         self.target == hwnd
     }
 
-    pub(super) fn ensure_registered(&mut self) -> Result<(), String> {
+    pub(super) fn ensure_registered(&mut self) -> Result<bool, String> {
         // Raw mouse registration is process-wide. The GUI toolkit may change
         // its own registration; retain that state to restore after recording.
         let current = mouse_registration()?;
         if !current.is_some_and(|d| d.hwndTarget == self.target && d.dwFlags == RIDEV_INPUTSINK) {
             register(Self::descriptor(self.target))?;
             self.previous = current;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 impl Drop for RawMouse {

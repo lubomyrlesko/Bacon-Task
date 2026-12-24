@@ -11,6 +11,8 @@
 
 - Optional Game compatibility (Raw Input mouse) recording mode for physical mouse events when another application has focus. The normal recorder, shortcut handling and file format are retained.
 
+- Optional local input diagnostics comparing mouse hook/raw packets, candidate/stored events and independent physical mouse state polling during focus changes.
+
 ### Tests
 
 - Added Raw Input packet translation and device registration flag checks.

@@ -31,6 +31,10 @@ After adding regression tests, all 30 tests passed including the two opt-in Wind
 
 These checks covered interruption of a 12-hour wait without waiting for it to expire. Physical input devices, Windows 10, mixed-DPI displays and long-duration timing remain unverified. The checklist below covers additional release scenarios.
 
+## Input diagnostics
+
+If mouse capture stops on focus changes, enable Collect input diagnostics in Settings (with or without Game compatibility). Start a short recording, focus the affected application, make several physical clicks, stop, return to Settings and select Copy input diagnostic report. The report contains cumulative counts from the control thread and an independent physical mouse state polling thread, foreground process IDs, and registration recovery/error counters. No key values, cursor coordinates or window titles are included. The polling observer runs only during a diagnostics-enabled recording and does not inject or record playback events. Very short clicks can be missed by polling.
+
 ## Manual release checklist
 
 Use disposable local documents and a harmless test target. Do not use passwords or production data. Repeat on Windows 10 and Windows 11 x64. Mark a case passed only after observing the outcome.

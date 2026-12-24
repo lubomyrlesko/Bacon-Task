@@ -1,3 +1,4 @@
+mod diagnostics;
 pub mod hooks;
 mod input;
 mod raw_mouse;

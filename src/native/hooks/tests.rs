@@ -35,6 +35,7 @@ fn shortcut_filter_debounces_pause_and_emergency_stop_is_direct() {
         window: Window::default(),
         tray: RECT::default(),
         recording: None,
+        diagnostics: None,
         playing: Some(control.clone()),
         closing: false,
     };
@@ -59,6 +60,7 @@ fn keyboard_distinguishes_software_controls_from_our_replay() {
         window: Window::default(),
         tray: RECT::default(),
         recording: None,
+        diagnostics: None,
         playing: Some(c.clone()),
         closing: false,
     };
@@ -98,6 +100,7 @@ fn recording_keeps_external_keys_and_excludes_controls_and_playback() {
         window: Window(HWND_MESSAGE as isize),
         tray: RECT::default(),
         recording: Some((Recorder::new(desktop, vec![desktop]), count.clone())),
+        diagnostics: None,
         playing: None,
         closing: false,
     };
@@ -177,6 +180,7 @@ fn external_clicks_scrolls_and_drags_are_kept_but_controls_are_excluded() {
         window: Window::default(),
         tray: RECT::default(),
         recording: Some((Recorder::new(desktop, vec![desktop]), count.clone())),
+        diagnostics: None,
         playing: None,
         closing: false,
     };
