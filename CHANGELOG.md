@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Avoid hit-testing unrelated Windows applications during global mouse recording. The recorder still excludes its own controls and captures drag motion across its window.
+- Refresh the recording event count while another application has focus.
+
+### Tests
+
+- Added regressions for external clicks, scrolls, drag continuity and limiting window hit-tests to Bacon Task's bounds.
+
 ## 0.1.1
 
 ### Fixed

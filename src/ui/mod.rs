@@ -315,6 +315,7 @@ impl App {
         while let Ok(event) = self.service.rx.try_recv() {
             match event {
                 Notice::Shortcut(cmd) => self.command(cmd, ctx),
+                Notice::RecordingProgress => {}
                 Notice::Recorded(track) => {
                     if let Some(track) = track {
                         self.doc = Some(Document::new(

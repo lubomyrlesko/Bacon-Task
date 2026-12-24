@@ -162,6 +162,81 @@ fn mouse_ignores_only_our_replay_tag() {
         })
     );
 }
+#[test]
+fn external_clicks_scrolls_and_drags_are_kept_but_controls_are_excluded() {
+    let desktop = Screen {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut active = Active {
+        keys: [8, 9, 10, 12],
+        pressed: [false; 4],
+        window: Window::default(),
+        tray: RECT::default(),
+        recording: Some((Recorder::new(desktop, vec![desktop]), count.clone())),
+        playing: None,
+        closing: false,
+    };
+    let click = Action::Button {
+        x: 900,
+        y: 600,
+        button: Button::Left,
+        down: true,
+    };
+    let release = Action::Button {
+        x: 900,
+        y: 600,
+        button: Button::Left,
+        down: false,
+    };
+    let move_over_controls = Action::Move { x: 100, y: 100 };
+    let release_over_controls = Action::Button {
+        x: 100,
+        y: 100,
+        button: Button::Left,
+        down: false,
+    };
+    let wheel = Action::Wheel {
+        x: 900,
+        y: 600,
+        horizontal: false,
+        delta: 120,
+    };
+
+    // Clicking Bacon Task controls must not leave a click in the macro.
+    active.mouse_event(click, || true);
+    active.mouse_event(release, || true);
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+
+    // Input in another application is captured without requiring its focus
+    // in the recorder's UI, and both button edges are preserved.
+    active.mouse_event(click, || false);
+    active.mouse_event(release, || false);
+    active.mouse_event(wheel, || false);
+    active.mouse_event(click, || false);
+    active.mouse_event(move_over_controls, || panic!("drag must skip hit-testing"));
+    active.mouse_event(release_over_controls, || panic!("drag must skip hit-testing"));
+    active.mouse_event(move_over_controls, || true);
+
+    assert_eq!(count.load(Ordering::Relaxed), 6);
+    let (recorder, _) = active.recording.unwrap();
+    let recorded: Vec<_> = recorder.track.events.iter().map(|e| e.action).collect();
+    assert_eq!(
+        recorded,
+        vec![
+            click,
+            release,
+            wheel,
+            click,
+            move_over_controls,
+            release_over_controls
+        ]
+    );
+}
+
 struct Silent;
 impl playback::Output for Silent {
     fn send(&mut self, _: Action, _: Screen, _: bool) -> Result<(), String> {

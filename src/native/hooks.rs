@@ -48,6 +48,7 @@ pub enum Request {
 pub enum Notice {
     Shortcut(Command),
     Recorded(Option<Track>),
+    RecordingProgress,
     Finished(Result<(), String>),
     Error(String),
     Bound(Result<(), String>),
@@ -137,6 +138,22 @@ impl Active {
             n.store(r.track.events.len(), Ordering::Relaxed);
         }
     }
+    fn mouse_event(&mut self, action: Action, over_controls: impl FnOnce() -> bool) {
+        let Some((rec, _)) = &self.recording else {
+            return;
+        };
+        // Preserve the entire path and release of a drag that began outside
+        // Bacon Task, even if it briefly crosses the controls.
+        let continuing_drag = rec.dragging()
+            && matches!(
+                action,
+                Action::Move { .. } | Action::Button { down: false, .. }
+            );
+        if continuing_drag || !over_controls() {
+            self.capture(action);
+        }
+    }
+
     fn shortcut(&mut self, vk: u32, down: bool) -> bool {
         let Some(command) = hotkeys::action(self.keys, vk) else {
             return false;
@@ -240,13 +257,12 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return;
                 };
                 let Some(s) = session.as_mut() else { return };
-                let Some((rec, _)) = &s.recording else { return };
-                // SAFETY: Point queries use the borrowed message data synchronously.
-                let ours =
-                    unsafe { s.window.owns(WindowFromPoint(k.pt)) || PtInRect(&s.tray, k.pt) != 0 };
-                if !ours || (rec.dragging() && matches!(a, Action::Button { down: false, .. })) {
-                    s.capture(a);
-                }
+                let window = s.window;
+                let tray = s.tray;
+                s.mouse_event(a, || {
+                    // SAFETY: The point and cached tray rectangle are local values.
+                    (unsafe { PtInRect(&tray, k.pt) } != 0) || window.owns_point(k.pt)
+                });
             });
         }
     }
@@ -363,6 +379,7 @@ fn pump(
     }
     let mut hooks: Option<Hooks> = None;
     let mut worker: Option<Worker> = None;
+    let mut last_recorded_count = 0;
     // SAFETY: Timer and queue are private to this control thread.
     let timer = unsafe { SetTimer(null_mut(), 0, 300, None) };
     let mut msg = MSG::default();
@@ -379,6 +396,18 @@ fn pump(
                 continue;
             }
             WM_TIMER => {
+                // Wake the UI independently of keyboard focus or pointer events
+                // delivered to Bacon Task's own viewport.
+                if let Some(count) = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .and_then(|s| s.recording.as_ref())
+                        .map(|(_, n)| n.load(Ordering::Relaxed))
+                }) && count != last_recorded_count
+                {
+                    last_recorded_count = count;
+                    notify(Notice::RecordingProgress);
+                }
                 if to_tray {
                     tray.minimize(window)
                 }
@@ -483,6 +512,7 @@ fn pump(
                 };
                 match &request {
                     Request::Record(count) => {
+                        last_recorded_count = 0;
                         if !window.is_visible() {
                             window.show_from_tray();
                         }

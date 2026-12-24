@@ -39,6 +39,9 @@ Use disposable local documents and a harmless test target. Do not use passwords 
 | --- | --- |
 | Start the executable from an otherwise empty directory | The window, taskbar and tray show the Bacon Task icon. No installer is needed. |
 | In a blank editor, use F8, type a test phrase with Shift, then press F8 | Recording ends. Replaying into a fresh blank document reproduces the phrase without control keys. |
+| Pin Bacon Task, start recording from its Record button, click another non-elevated app, type and scroll, then stop with F8 | The recording count updates while Bacon Task is unfocused; the saved macro contains the external clicks and keyboard input, not Bacon Task controls. |
+| Repeat with Pin off and a second app covering part of Bacon Task | Input in the covering app is captured; clicks on exposed Bacon Task controls are excluded. |
+| Drag from outside Bacon Task across its window and release | All movement and the release are captured, including the portion over Bacon Task. |
 | Record a drag and clicks on a disposable drawing surface | Movement, down and up events retain their order. The Stop click does not replay. |
 | Record vertical and horizontal scrolling and available side buttons | Both wheel directions and side-button identities are preserved in JSON. |
 | Play at each speed and test finite cycles | The text or drawing repeats the requested number of times. The final cycle has no trailing interval. |
