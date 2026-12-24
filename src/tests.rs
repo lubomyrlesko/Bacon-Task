@@ -248,7 +248,11 @@ fn invalid_preferences_are_bounded() {
     let game_cfg: Config = serde_json::from_str(r#"{"raw_mouse":true}"#).unwrap();
     assert!(game_cfg.raw_mouse);
     let serialized = serde_json::to_string(&game_cfg).unwrap();
-    assert!(serde_json::from_str::<Config>(&serialized).unwrap().raw_mouse);
+    assert!(
+        serde_json::from_str::<Config>(&serialized)
+            .unwrap()
+            .raw_mouse
+    );
     for n in 0..10 {
         cfg.touch(format!("{n}.bacon").into());
     }

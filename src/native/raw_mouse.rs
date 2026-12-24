@@ -23,9 +23,8 @@ fn mouse_registration() -> Result<Option<RAWINPUTDEVICE>, String> {
     }
     let mut devices = vec![RAWINPUTDEVICE::default(); count as usize];
     // SAFETY: The buffer has space for count initialized entries.
-    let actual = unsafe {
-        GetRegisteredRawInputDevices(devices.as_mut_ptr(), &mut count, DEVICE_SIZE)
-    };
+    let actual =
+        unsafe { GetRegisteredRawInputDevices(devices.as_mut_ptr(), &mut count, DEVICE_SIZE) };
     if actual == u32::MAX {
         return Err(last_error());
     }
@@ -255,10 +254,7 @@ mod tests {
     #[test]
     #[ignore = "Registers a private, invisible Win32 window for raw input"]
     fn raw_mouse_restores_previous_registration_on_stop() {
-        use windows_sys::{
-            Win32::UI::WindowsAndMessaging::*,
-            core::w,
-        };
+        use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
         let previous = mouse_registration().unwrap();
         // SAFETY: Create and destroy a private window on this test thread;

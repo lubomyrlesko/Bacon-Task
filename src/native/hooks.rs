@@ -431,7 +431,9 @@ fn pump(
                     Ok(None) => {}
                     Err(error) if !raw_read_error_shown => {
                         raw_read_error_shown = true;
-                        notify(Notice::Error(format!("Cannot read raw mouse input: {error}")));
+                        notify(Notice::Error(format!(
+                            "Cannot read raw mouse input: {error}"
+                        )));
                     }
                     Err(_) => {}
                 }
@@ -456,7 +458,9 @@ fn pump(
                 if let Some(raw) = hooks.as_mut().and_then(|h| h.raw_mouse.as_mut())
                     && let Err(error) = raw.ensure_registered()
                 {
-                    notify(Notice::Error(format!("Raw mouse registration lost: {error}")));
+                    notify(Notice::Error(format!(
+                        "Raw mouse registration lost: {error}"
+                    )));
                     Request::Stop
                 } else if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
                     Request::Stop
