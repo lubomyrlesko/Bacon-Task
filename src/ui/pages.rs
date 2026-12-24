@@ -467,6 +467,18 @@ impl App {
                     "Hide during playback to keep click targets clear",
                 );
                 ui.separator();
+                ui.label(RichText::new("RECORDING").size(12.).color(PEACH));
+                ui.checkbox(&mut self.cfg.raw_mouse, "Game compatibility (Raw Input mouse)")
+                    .on_hover_text("Record physical mouse input using Windows Raw Input instead of the mouse hook.");
+                ui.weak("Try this if mouse events are missing when a game has focus. Keyboard and playback are unchanged.");
+                ui.checkbox(&mut self.cfg.input_diagnostics, "Collect input diagnostics");
+                ui.weak("Record a short test, stop, then copy the report. It contains only event counts and foreground process IDs.");
+                if let Some(report) = &self.input_report
+                    && ui.button("Copy input diagnostic report").clicked()
+                {
+                    ui.ctx().copy_text(report.clone());
+                }
+                ui.separator();
                 ui.label(RichText::new("GLOBAL SHORTCUTS").size(12.).color(PEACH));
                 ui.add_enabled_ui(!self.binding, |ui| {
                     ui.horizontal(|ui| {

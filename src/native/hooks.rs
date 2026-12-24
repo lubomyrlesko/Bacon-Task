@@ -1,7 +1,9 @@
 use super::{
     Window,
+    diagnostics::{Diagnostics, bump},
     input::{TAG, WindowsInput},
     last_error, layout,
+    raw_mouse::{Packet, RawMouse},
     tray::*,
 };
 use crate::{
@@ -40,7 +42,7 @@ mod tests;
 pub enum Request {
     Bind([u8; 4]),
     Tray(bool),
-    Record(Arc<AtomicUsize>),
+    Record(Arc<AtomicUsize>, bool, bool),
     Play(Vec<Block>, Options, Arc<Control>, bool),
     Stop,
     Quit,
@@ -48,6 +50,8 @@ pub enum Request {
 pub enum Notice {
     Shortcut(Command),
     Recorded(Option<Track>),
+    RecordingProgress,
+    DiagnosticReport(String),
     Finished(Result<(), String>),
     Error(String),
     Bound(Result<(), String>),
@@ -121,6 +125,7 @@ struct Active {
     window: Window,
     tray: RECT,
     recording: Option<(Recorder, Arc<AtomicUsize>)>,
+    diagnostics: Option<Diagnostics>,
     playing: Option<Arc<Control>>,
     closing: bool,
 }
@@ -137,6 +142,55 @@ impl Active {
             n.store(r.track.events.len(), Ordering::Relaxed);
         }
     }
+    fn mouse_event(&mut self, action: Action, over_controls: impl FnOnce() -> bool) {
+        let Some((rec, _)) = &self.recording else {
+            return;
+        };
+        let before = rec.track.events.len();
+        let button = matches!(action, Action::Button { .. });
+        if let Some(d) = &self.diagnostics {
+            bump(&d.counters.mouse_candidates);
+            if button {
+                bump(&d.counters.button_candidates);
+            }
+        }
+        // Preserve the entire path and release of a drag that began outside
+        // Bacon Task, even if it briefly crosses the controls.
+        let continuing_drag = rec.dragging()
+            && matches!(
+                action,
+                Action::Move { .. } | Action::Button { down: false, .. }
+            );
+        if continuing_drag || !over_controls() {
+            self.capture(action);
+            if let Some(d) = &self.diagnostics
+                && self
+                    .recording
+                    .as_ref()
+                    .is_some_and(|(r, _)| r.track.events.len() > before)
+            {
+                bump(&d.counters.stored_mouse);
+                if button {
+                    bump(&d.counters.stored_buttons);
+                }
+            }
+        } else if let Some(d) = &self.diagnostics {
+            bump(&d.counters.filtered_mouse);
+            if button {
+                bump(&d.counters.filtered_buttons);
+            }
+        }
+    }
+
+    fn capture_mouse(&mut self, action: Action, point: POINT) {
+        let window = self.window;
+        let tray = self.tray;
+        self.mouse_event(action, || {
+            // SAFETY: The point and cached tray rectangle are local values.
+            (unsafe { PtInRect(&tray, point) } != 0) || window.owns_point(point)
+        });
+    }
+
     fn shortcut(&mut self, vk: u32, down: bool) -> bool {
         let Some(command) = hotkeys::action(self.keys, vk) else {
             return false;
@@ -159,6 +213,9 @@ impl Active {
     }
 
     fn key_event(&mut self, k: &KBDLLHOOKSTRUCT) -> bool {
+        if let Some(d) = &self.diagnostics {
+            bump(&d.counters.hook_keyboard);
+        }
         // The Windows injection flag also covers on-screen keyboards and other
         // accessibility tools. Only our private SendInput tag identifies a replay.
         if k.dwExtraInfo == TAG {
@@ -234,30 +291,33 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: Windows guarantees this structure for HC_ACTION only.
         let k = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
-        if let Some(a) = mouse_action(w as u32, k) {
-            SESSION.with(|cell| {
-                let Ok(mut session) = cell.try_borrow_mut() else {
-                    return;
-                };
-                let Some(s) = session.as_mut() else { return };
-                let Some((rec, _)) = &s.recording else { return };
-                // SAFETY: Point queries use the borrowed message data synchronously.
-                let ours =
-                    unsafe { s.window.owns(WindowFromPoint(k.pt)) || PtInRect(&s.tray, k.pt) != 0 };
-                if !ours || (rec.dragging() && matches!(a, Action::Button { down: false, .. })) {
-                    s.capture(a);
-                }
-            });
-        }
+        SESSION.with(|cell| {
+            let Ok(mut session) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(s) = session.as_mut() else { return };
+            if let Some(d) = &s.diagnostics {
+                bump(&d.counters.hook_mouse);
+            }
+            if let Some(a) = mouse_action(w as u32, k) {
+                s.capture_mouse(a, k.pt);
+            }
+        });
     }
     // SAFETY: Pass all mouse messages through.
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
 
-struct Hooks(Vec<HHOOK>);
+struct Hooks {
+    handles: Vec<HHOOK>,
+    raw_mouse: Option<RawMouse>,
+}
 impl Hooks {
-    fn install(mut session: Active) -> Result<Self, String> {
-        let mut hooks = Self(vec![]);
+    fn install(mut session: Active, raw_target: Option<HWND>) -> Result<Self, String> {
+        let mut hooks = Self {
+            handles: vec![],
+            raw_mouse: raw_target.map(RawMouse::start).transpose()?,
+        };
         // SAFETY: Callbacks have static code lifetimes. Install and remove on
         // the same message thread. If the second hook fails, Drop removes the first.
         unsafe {
@@ -269,13 +329,13 @@ impl Hooks {
             if kb.is_null() {
                 return Err(last_error());
             }
-            hooks.0.push(kb);
-            if session.recording.is_some() {
+            hooks.handles.push(kb);
+            if session.recording.is_some() && hooks.raw_mouse.is_none() {
                 let m = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0);
                 if m.is_null() {
                     return Err(last_error());
                 }
-                hooks.0.push(m);
+                hooks.handles.push(m);
             }
         }
         SESSION.with(|c| c.replace(Some(session)));
@@ -285,12 +345,13 @@ impl Hooks {
 impl Drop for Hooks {
     fn drop(&mut self) {
         // SAFETY: Each handle was installed successfully and is consumed once.
-        for h in self.0.drain(..) {
+        for h in self.handles.drain(..) {
             unsafe {
                 UnhookWindowsHookEx(h);
             }
         }
         SESSION.with(|c| c.replace(None));
+        self.raw_mouse.take();
     }
 }
 fn unbind() {
@@ -363,6 +424,8 @@ fn pump(
     }
     let mut hooks: Option<Hooks> = None;
     let mut worker: Option<Worker> = None;
+    let mut last_recorded_count = 0;
+    let mut raw_read_error_shown = false;
     // SAFETY: Timer and queue are private to this control thread.
     let timer = unsafe { SetTimer(null_mut(), 0, 300, None) };
     let mut msg = MSG::default();
@@ -378,11 +441,91 @@ fn pump(
                 }
                 continue;
             }
+            WM_INPUT
+                if hooks
+                    .as_ref()
+                    .and_then(|h| h.raw_mouse.as_ref())
+                    .is_some_and(|r| r.accepts(msg.hwnd)) =>
+            {
+                let packet = Packet::read(msg.lParam);
+                SESSION.with(|cell| {
+                    if let Some(d) = cell.borrow().as_ref().and_then(|s| s.diagnostics.as_ref()) {
+                        bump(&d.counters.raw_messages);
+                        match &packet {
+                            Ok(Some(_)) => bump(&d.counters.raw_packets),
+                            Err(_) => bump(&d.counters.raw_read_errors),
+                            Ok(None) => {}
+                        }
+                    }
+                });
+                // SAFETY: Dispatch to the target message window so DefWindowProc
+                // can clean up the WM_INPUT message, including foreground packets.
+                unsafe {
+                    DispatchMessageW(&msg);
+                }
+                match packet {
+                    Ok(Some(packet)) => SESSION.with(|cell| {
+                        if let Ok(mut session) = cell.try_borrow_mut()
+                            && let Some(s) = session.as_mut()
+                        {
+                            packet.actions(|action| s.capture_mouse(action, packet.point));
+                        }
+                    }),
+                    Ok(None) => {}
+                    Err(error) if !raw_read_error_shown => {
+                        raw_read_error_shown = true;
+                        notify(Notice::Error(format!(
+                            "Cannot read raw mouse input: {error}"
+                        )));
+                    }
+                    Err(_) => {}
+                }
+                continue;
+            }
             WM_TIMER => {
+                SESSION.with(|cell| {
+                    if let Some(d) = cell.borrow().as_ref().and_then(|s| s.diagnostics.as_ref()) {
+                        bump(&d.counters.timer_ticks);
+                    }
+                });
+                // Wake the UI independently of keyboard focus or pointer events
+                // delivered to Bacon Task's own viewport.
+                if let Some(count) = SESSION.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .and_then(|s| s.recording.as_ref())
+                        .map(|(_, n)| n.load(Ordering::Relaxed))
+                }) && count != last_recorded_count
+                {
+                    last_recorded_count = count;
+                    notify(Notice::RecordingProgress);
+                }
                 if to_tray {
                     tray.minimize(window)
                 }
-                if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
+                let registration = hooks
+                    .as_mut()
+                    .and_then(|h| h.raw_mouse.as_mut())
+                    .map(RawMouse::ensure_registered);
+                if let Some(result) = &registration {
+                    SESSION.with(|cell| {
+                        if let Some(d) = cell.borrow().as_ref().and_then(|s| s.diagnostics.as_ref())
+                        {
+                            bump(&d.counters.raw_registration_checks);
+                            match result {
+                                Ok(true) => bump(&d.counters.raw_rebinds),
+                                Err(_) => bump(&d.counters.raw_registration_errors),
+                                Ok(false) => {}
+                            }
+                        }
+                    });
+                }
+                if let Some(Err(error)) = registration {
+                    notify(Notice::Error(format!(
+                        "Raw mouse registration lost: {error}"
+                    )));
+                    Request::Stop
+                } else if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
                     Request::Stop
                 } else {
                     continue;
@@ -455,19 +598,21 @@ fn pump(
                         notify(Notice::Finished(w.join(window)));
                     }
                 } else {
-                    let track = SESSION.with(|c| {
-                        c.borrow_mut()
-                            .take()
-                            .and_then(|s| s.recording.map(|(r, _)| r.track))
-                    });
+                    let active = SESSION.with(|c| c.borrow_mut().take());
                     hooks.take();
+                    let track = active.and_then(|mut s| {
+                        if let Some(diagnostics) = s.diagnostics.take() {
+                            notify(Notice::DiagnosticReport(diagnostics.finish()));
+                        }
+                        s.recording.map(|(r, _)| r.track)
+                    });
                     notify(Notice::Recorded(track.filter(|t| !t.events.is_empty())));
                 }
             }
-            Request::Record(_) | Request::Play(..) if hooks.is_none() => {
+            Request::Record(..) | Request::Play(..) if hooks.is_none() => {
                 // Do shell IPC before starting the playback clock or installing
                 // hooks. A busy Explorer must not delay an emergency stop.
-                tray.update(if matches!(request, Request::Record(_)) {
+                tray.update(if matches!(request, Request::Record(..)) {
                     "Recording"
                 } else {
                     "Playing"
@@ -478,24 +623,37 @@ fn pump(
                     window,
                     tray: tray.rect(),
                     recording: None,
+                    diagnostics: None,
                     playing: None,
                     closing: false,
                 };
                 match &request {
-                    Request::Record(count) => {
+                    Request::Record(count, raw, diagnostics) => {
+                        last_recorded_count = 0;
+                        raw_read_error_shown = false;
                         if !window.is_visible() {
                             window.show_from_tray();
                         }
                         let (desktop, monitors) = layout();
                         session.recording = Some((Recorder::new(desktop, monitors), count.clone()));
+                        if *diagnostics {
+                            match Diagnostics::start(window, *raw) {
+                                Ok(d) => session.diagnostics = Some(d),
+                                Err(error) => notify(Notice::Error(format!(
+                                    "Cannot start input diagnostics: {error}"
+                                ))),
+                            }
+                        }
                     }
                     Request::Play(_, _, control, _) => session.playing = Some(control.clone()),
                     _ => unreachable!(),
                 }
+                let raw_target =
+                    matches!(request, Request::Record(_, true, _)).then(|| tray.hwnd());
                 unbind();
-                match Hooks::install(session) {
+                match Hooks::install(session, raw_target) {
                     Err(e) => notify(Notice::Finished(Err(format!(
-                        "Cannot install input hooks: {e}"
+                        "Cannot start input capture: {e}"
                     )))),
                     Ok(h) => {
                         hooks = Some(h);

@@ -65,6 +65,7 @@ pub struct App {
     draft_keys: [u8; 4],
     binding: bool,
     error: Option<String>,
+    input_report: Option<String>,
     pending: Option<Pending>,
     exit: bool,
 }
@@ -105,6 +106,7 @@ impl App {
             page: Page::Main,
             binding: false,
             error,
+            input_report: None,
             pending: None,
             exit: false,
         })
@@ -127,7 +129,11 @@ impl App {
             Session::Recording(start, _) => Progress {
                 state: State::Recording,
                 elapsed: start.elapsed(),
-                name: "New recording".into(),
+                name: if self.cfg.raw_mouse {
+                    "Recording (Raw Input mouse)".into()
+                } else {
+                    "New recording".into()
+                },
                 ..Default::default()
             },
             Session::Playback(c) => c.snapshot(),
@@ -223,7 +229,14 @@ impl App {
                 self.page = Page::Main;
                 let n = Arc::new(AtomicUsize::new(0));
                 self.session = Session::Recording(Instant::now(), n.clone());
-                self.service.send(Request::Record(n));
+                if self.cfg.input_diagnostics {
+                    self.input_report = None;
+                }
+                self.service.send(Request::Record(
+                    n,
+                    self.cfg.raw_mouse,
+                    self.cfg.input_diagnostics,
+                ));
             }
             Pending::Layout => {
                 self.page = Page::Main;
@@ -315,6 +328,8 @@ impl App {
         while let Ok(event) = self.service.rx.try_recv() {
             match event {
                 Notice::Shortcut(cmd) => self.command(cmd, ctx),
+                Notice::RecordingProgress => {}
+                Notice::DiagnosticReport(report) => self.input_report = Some(report),
                 Notice::Recorded(track) => {
                     if let Some(track) = track {
                         self.doc = Some(Document::new(

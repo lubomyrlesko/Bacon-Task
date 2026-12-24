@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Avoid hit-testing unrelated Windows applications during global mouse recording. The recorder still excludes its own controls and captures drag motion across its window.
+- Refresh the recording event count while another application has focus.
+
+### Added
+
+- Optional Game compatibility (Raw Input mouse) recording mode for physical mouse events when another application has focus. The normal recorder, shortcut handling and file format are retained.
+
+- Optional local input diagnostics comparing mouse hook/raw packets, candidate/stored events and independent physical mouse state polling during focus changes.
+
+### Tests
+
+- Added Raw Input packet translation and device registration flag checks.
+- Added regressions for external clicks, scrolls, drag continuity and limiting window hit-tests to Bacon Task's bounds.
+
 ## 0.1.1
 
 ### Fixed

@@ -31,6 +31,10 @@ After adding regression tests, all 30 tests passed including the two opt-in Wind
 
 These checks covered interruption of a 12-hour wait without waiting for it to expire. Physical input devices, Windows 10, mixed-DPI displays and long-duration timing remain unverified. The checklist below covers additional release scenarios.
 
+## Input diagnostics
+
+If mouse capture stops on focus changes, enable Collect input diagnostics in Settings (with or without Game compatibility). Start a short recording, focus the affected application, make several physical clicks, stop, return to Settings and select Copy input diagnostic report. The report contains cumulative counts from the control thread and an independent physical mouse state polling thread, foreground process IDs, and registration recovery/error counters. No key values, cursor coordinates or window titles are included. The polling observer runs only during a diagnostics-enabled recording and does not inject or record playback events. Very short clicks can be missed by polling.
+
 ## Manual release checklist
 
 Use disposable local documents and a harmless test target. Do not use passwords or production data. Repeat on Windows 10 and Windows 11 x64. Mark a case passed only after observing the outcome.
@@ -39,6 +43,11 @@ Use disposable local documents and a harmless test target. Do not use passwords 
 | --- | --- |
 | Start the executable from an otherwise empty directory | The window, taskbar and tray show the Bacon Task icon. No installer is needed. |
 | In a blank editor, use F8, type a test phrase with Shift, then press F8 | Recording ends. Replaying into a fresh blank document reproduces the phrase without control keys. |
+| Pin Bacon Task, start recording from its Record button, click another non-elevated app, type and scroll, then stop with F8 | The recording count updates while Bacon Task is unfocused; the saved macro contains the external clicks and keyboard input, not Bacon Task controls. |
+| Enable Game compatibility (Raw Input mouse), pin Bacon Task, focus a game or another application, then click five times, move the cursor, scroll and stop | The saved file contains five mouse button down/up pairs plus the recorded movement and scrolling. Switching focus does not interrupt recording; Bacon Task controls and the F8 stop remain excluded. |
+| Turn Game compatibility off and repeat the Notepad test | Ordinary mouse-hook recording still works. Raw Input registration is no longer active. |
+| Repeat with Pin off and a second app covering part of Bacon Task | Input in the covering app is captured; clicks on exposed Bacon Task controls are excluded. |
+| Drag from outside Bacon Task across its window and release | All movement and the release are captured, including the portion over Bacon Task. |
 | Record a drag and clicks on a disposable drawing surface | Movement, down and up events retain their order. The Stop click does not replay. |
 | Record vertical and horizontal scrolling and available side buttons | Both wheel directions and side-button identities are preserved in JSON. |
 | Play at each speed and test finite cycles | The text or drawing repeats the requested number of times. The final cycle has no trailing interval. |

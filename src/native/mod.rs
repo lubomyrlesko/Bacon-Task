@@ -1,5 +1,7 @@
+mod diagnostics;
 pub mod hooks;
 mod input;
+mod raw_mouse;
 mod tray;
 
 use crate::sequence::Screen;
@@ -107,7 +109,53 @@ impl Window {
         // SAFETY: Windows validates the HWND before querying its root owner.
         !window.is_null() && unsafe { GetAncestor(window, GA_ROOTOWNER) == self.hwnd() }
     }
+    fn owns_point(self, point: POINT) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        let mut rect = RECT::default();
+        // SAFETY: This queries only our own HWND and initializes the rectangle.
+        if unsafe { GetWindowRect(self.hwnd(), &mut rect) } == 0 {
+            return false;
+        }
+        // Avoid hit-testing arbitrary external points from the low-level mouse hook.
+        // Only points within our visible window can be Bacon Task controls.
+        hit_test_if_inside(rect, point, || {
+            // SAFETY: The point is in our own window bounds. The root-owner
+            // check still allows input to another window covering those bounds.
+            self.owns(unsafe { WindowFromPoint(point) })
+        })
+    }
 }
+fn hit_test_if_inside(rect: RECT, point: POINT, hit_test: impl FnOnce() -> bool) -> bool {
+    // SAFETY: The rectangle and point are valid local values.
+    (unsafe { PtInRect(&rect, point) } != 0) && hit_test()
+}
+
+#[test]
+fn hit_test_runs_only_inside_our_window() {
+    let rect = RECT {
+        left: 100,
+        top: 100,
+        right: 300,
+        bottom: 200,
+    };
+    for point in [
+        POINT { x: 99, y: 150 },
+        POINT { x: 300, y: 150 },
+        POINT { x: 200, y: 200 },
+        POINT { x: -500, y: 200 },
+    ] {
+        assert!(!hit_test_if_inside(rect, point, || {
+            panic!("must not hit-test an external window")
+        }));
+    }
+    assert!(hit_test_if_inside(rect, POINT { x: 100, y: 100 }, || true));
+    assert!(!hit_test_if_inside(rect, POINT { x: 150, y: 150 }, || {
+        false
+    }));
+}
+
 fn last_error() -> String {
     std::io::Error::last_os_error().to_string()
 }
