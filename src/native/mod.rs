@@ -149,7 +149,9 @@ fn hit_test_runs_only_inside_our_window() {
         }));
     }
     assert!(hit_test_if_inside(rect, POINT { x: 100, y: 100 }, || true));
-    assert!(!hit_test_if_inside(rect, POINT { x: 150, y: 150 }, || false));
+    assert!(!hit_test_if_inside(rect, POINT { x: 150, y: 150 }, || {
+        false
+    }));
 }
 
 fn last_error() -> String {

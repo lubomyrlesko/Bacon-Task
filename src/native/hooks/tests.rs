@@ -218,7 +218,9 @@ fn external_clicks_scrolls_and_drags_are_kept_but_controls_are_excluded() {
     active.mouse_event(wheel, || false);
     active.mouse_event(click, || false);
     active.mouse_event(move_over_controls, || panic!("drag must skip hit-testing"));
-    active.mouse_event(release_over_controls, || panic!("drag must skip hit-testing"));
+    active.mouse_event(release_over_controls, || {
+        panic!("drag must skip hit-testing")
+    });
     active.mouse_event(move_over_controls, || true);
 
     assert_eq!(count.load(Ordering::Relaxed), 6);
